@@ -1,0 +1,31 @@
+.pdfjs-autoscroll-active,
+.pdfjs-autoscroll-active * {
+  cursor: all-scroll !important;
+}
+
+.pdfjs-autoscroll-container {
+  scroll-behavior: auto !important;
+  user-select: none;
+}
+
+.pdfjs-autoscroll-anchor {
+  position: fixed;
+  z-index: 2147483647;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  box-sizing: border-box;
+  border: 1px solid #475569;
+  border-radius: 50%;
+  background: #fffffff2;
+  color: #1e293b;
+  box-shadow: 0 1px 5px #0004;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  contain: layout paint;
+}
+
+.pdfjs-autoscroll-anchor svg {
+  fill: currentColor;
+}

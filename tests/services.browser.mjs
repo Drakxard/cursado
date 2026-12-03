@@ -81,13 +81,13 @@ async function setup(t, initialFiles = {}) {
     }
     const put = IDBObjectStore.prototype.put, get = IDBObjectStore.prototype.get
     IDBObjectStore.prototype.put = function(value, ...rest) {
-      return put.call(this, this.name === 'workspace' && value?.id === 'root-handle' ? { id: value.id, fixtureHandle: true } : value, ...rest)
+      return put.call(this, this.name === 'workspace' && value?.id === 'root-handle' ? { ...value, handle: undefined, fixtureHandle: true } : value, ...rest)
     }
     IDBObjectStore.prototype.get = function(key) {
       const request = get.call(this, key)
       if (this.name === 'workspace' && key === 'root-handle') {
         const descriptor = Object.getOwnPropertyDescriptor(IDBRequest.prototype, 'result')
-        Object.defineProperty(request, 'result', { get() { const value = descriptor.get.call(request); return value?.fixtureHandle ? { id: key, handle: window.fixtureRoot } : value } })
+        Object.defineProperty(request, 'result', { get() { const value = descriptor.get.call(request); return value?.fixtureHandle ? { ...value, handle: window.fixtureRoot } : value } })
       }
       return request
     }
@@ -130,38 +130,159 @@ test('a stalled folder lookup stays quiet and offers a simple recovery after tim
   })
   await page.reload()
   assert.equal(await page.getByRole('dialog').count(), 0)
-  await page.getByRole('heading', { name: 'Sin acceso a la carpeta' }).waitFor({ timeout: 2_000 })
+  await page.getByRole('heading', { name: 'Sin acceso a la carpeta' }).waitFor({ timeout: 12_000 })
   await page.getByRole('button', { name: 'Cambiar carpeta', exact: true }).click()
   await page.getByRole('textbox', { name: 'Apunte' }).waitFor()
 })
 
-test('a stored folder is reused, and revoked permission offers recovery on entry', async t => {
+test('a stored folder requests persistent permission in the click without opening the picker again', async t => {
   const page = await setup(t)
   await page.reload()
   await page.getByRole('textbox', { name: 'Apunte' }).waitFor()
   assert.equal(await page.getByRole('button', { name: 'Seleccionar carpeta', exact: true }).count(), 0)
   await page.addInitScript(() => {
+    if (sessionStorage.getItem('fixture-persistent-grant')) return
     window.fixtureRoot.queryPermission = async () => 'prompt'
-    window.fixtureRoot.requestPermission = async () => { throw new Error('Stale handle cannot request permission') }
+    window.fixtureRoot.requestPermission = async options => {
+      window.permissionWasActivated = navigator.userActivation.isActive
+      window.requestedPermissionMode = options.mode
+      window.fixtureRoot.queryPermission = async () => 'granted'
+      sessionStorage.setItem('fixture-persistent-grant', '1')
+      return 'granted'
+    }
   })
   await page.reload()
   await page.getByRole('button', { name: 'Recuperar permiso', exact: true }).click()
   await page.getByRole('textbox', { name: 'Apunte' }).waitFor()
-  assert.equal(await page.evaluate(() => window.pickerCalls), 1)
+  assert.equal(await page.evaluate(() => window.pickerCalls || 0), 0)
+  assert.equal(await page.evaluate(() => window.permissionWasActivated), true)
+  assert.equal(await page.evaluate(() => window.requestedPermissionMode), 'readwrite')
+  await page.reload()
+  await page.getByRole('textbox', { name: 'Apunte' }).waitFor()
+  assert.equal(await page.getByRole('dialog').count(), 0)
+})
+
+test('a hung permission request still allows selecting the saved folder in a fresh click', async t => {
+  const page = await setup(t)
+  await page.addInitScript(() => {
+    window.fixtureRoot.queryPermission = async () => 'prompt'
+    window.fixtureRoot.requestPermission = () => new Promise(() => {})
+  })
+  await page.reload()
+  await page.getByRole('button', { name: 'Recuperar permiso', exact: true }).waitFor({ timeout: 12_000 })
+  await page.getByRole('button', { name: 'Recuperar permiso', exact: true }).click()
+  await page.getByRole('button', { name: 'Esperando permiso…', exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Cambiar carpeta', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Apunte' }).waitFor({ timeout: 2_000 })
   assert.equal(await page.evaluate(() => window.pickerWasActivated), true)
   assert.equal(await page.evaluate(() => window.pickerStartedInSavedFolder), true)
 })
 
-test('a hung permission check offers recovery promptly and the native picker runs on the click', async t => {
+test('a check failure is not reported as lost permission and can retry without a picker', async t => {
+  const page = await setup(t)
+  await page.addInitScript(() => {
+    window.fixtureRoot.queryPermission = async () => { throw new DOMException('Consulta fallida', 'UnknownError') }
+  })
+  await page.reload()
+  await page.getByRole('button', { name: 'Reintentar acceso', exact: true }).waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Recuperar permiso', exact: true }).count(), 0)
+  await page.evaluate(() => { window.fixtureRoot.queryPermission = async () => 'granted' })
+  await page.getByRole('button', { name: 'Reintentar acceso', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Apunte' }).waitFor()
+  assert.equal(await page.evaluate(() => window.pickerCalls || 0), 0)
+})
+
+test('a timed-out permission query never invents a permission revocation', async t => {
   const page = await setup(t)
   await page.addInitScript(() => {
     window.fixtureRoot.queryPermission = () => new Promise(() => {})
-    window.fixtureRoot.requestPermission = () => new Promise(() => {})
   })
   await page.reload()
-  await page.getByRole('button', { name: 'Recuperar permiso', exact: true }).waitFor({ timeout: 2_000 })
+  await page.getByRole('button', { name: 'Reintentar acceso', exact: true }).waitFor({ timeout: 12_000 })
+  await page.getByRole('alert').filter({ hasText: 'esto no significa que hayas perdido el permiso' }).waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Recuperar permiso', exact: true }).count(), 0)
+})
+
+test('an unmounted partition reconnects automatically when its saved identity reappears, without writing to the empty mount point', async t => {
+  const page = await setup(t)
+  await page.addInitScript(() => {
+    window.savedWorkspaceIdentity = window.fixtureFiles.get('.cursado-workspace.json')
+    window.fixtureFiles.delete('.cursado-workspace.json')
+    const directory = window.fixtureRoot.getDirectoryHandle
+    window.fixtureRoot.getDirectoryHandle = async (...args) => {
+      if (args[1]?.create) window.unmountedWrites = (window.unmountedWrites || 0) + 1
+      return directory(...args)
+    }
+  })
+  await page.reload()
+  await page.getByRole('heading', { name: 'Carpeta no disponible', exact: true }).waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Recuperar permiso', exact: true }).count(), 0)
+  assert.equal(await page.evaluate(() => window.unmountedWrites || 0), 0)
+  await page.evaluate(() => { window.fixtureFiles.set('.cursado-workspace.json', window.savedWorkspaceIdentity) })
+  await page.getByRole('textbox', { name: 'Apunte' }).waitFor({ timeout: 8_000 })
+  assert.equal(await page.evaluate(() => window.pickerCalls || 0), 0)
+})
+
+test('a different workspace at the same mount point cannot be opened or overwritten automatically', async t => {
+  const page = await setup(t)
+  await page.addInitScript(() => {
+    window.fixtureFiles.set('.cursado-workspace.json', JSON.stringify({ version: 1, id: crypto.randomUUID() }))
+    window.fixtureRoot.getDirectoryHandle = async () => { throw new Error('Must not create folders in a different workspace') }
+  })
+  await page.reload()
+  await page.getByRole('alert').filter({ hasText: 'La ruta guardada contiene otra carpeta' }).waitFor()
+  assert.equal(await page.getByRole('textbox', { name: 'Apunte' }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Recuperar permiso', exact: true }).count(), 0)
+})
+
+test('a focus permission-query failure preserves the mounted editor and its unsaved draft', async t => {
+  const page = await setup(t)
+  await page.getByRole('textbox', { name: 'Apunte' }).fill('Borrador sin guardar')
+  await page.evaluate(() => {
+    window.fixtureRoot.queryPermission = async () => { throw new DOMException('Consulta fallida', 'UnknownError') }
+    window.dispatchEvent(new Event('focus'))
+  })
+  assert.equal(await page.getByRole('textbox', { name: 'Apunte' }).inputValue(), 'Borrador sin guardar')
+  assert.equal(await page.getByRole('dialog').count(), 0)
+  assert.equal(await page.evaluate(() => window.wheelMounts), 1)
+})
+
+test('a slow browser permission query reopens the folder without a false recovery dialog', async t => {
+  const page = await setup(t)
+  await page.addInitScript(() => {
+    window.fixtureRoot.queryPermission = () => new Promise(resolve => setTimeout(() => resolve('granted'), 1_200))
+    const open = indexedDB.open.bind(indexedDB)
+    indexedDB.open = (...args) => {
+      const request = open(...args)
+      if (args[0] !== 'local-workspace') return request
+      return new Proxy(request, {
+        get(target, key) { return Reflect.get(target, key, target) },
+        set(target, key, value) {
+          target[key] = key === 'onsuccess' ? event => setTimeout(() => value(event), 1_200) : value
+          return true
+        },
+      })
+    }
+  })
+  await page.reload()
+  await page.getByRole('textbox', { name: 'Apunte' }).waitFor({ timeout: 6_000 })
+  assert.equal(await page.getByRole('dialog').count(), 0)
+  assert.equal(await page.evaluate(() => window.pickerCalls || 0), 0)
+})
+
+test('a failed permission request keeps the saved folder and permits a fresh picker', async t => {
+  const page = await setup(t)
+  await page.addInitScript(() => {
+    window.fixtureRoot.queryPermission = async () => 'prompt'
+    window.fixtureRoot.requestPermission = async () => { throw new DOMException('Stale handle', 'NotAllowedError') }
+  })
+  await page.reload()
   await page.getByRole('button', { name: 'Recuperar permiso', exact: true }).click()
-  await page.getByRole('textbox', { name: 'Apunte' }).waitFor({ timeout: 2_000 })
+  await page.getByRole('alert').filter({ hasText: 'El navegador no concedió acceso' }).waitFor()
+  assert.equal(await page.evaluate(() => window.pickerCalls || 0), 0)
+  await page.getByRole('button', { name: 'Cambiar carpeta', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Apunte' }).waitFor()
+  assert.equal(await page.evaluate(() => window.pickerStartedInSavedFolder), true)
   assert.equal(await page.evaluate(() => window.pickerWasActivated), true)
 })
 
@@ -173,6 +294,7 @@ test('folder access stays usable when browser storage fails to save the selected
   await page.reload()
   await page.getByRole('button', { name: 'Cambiar carpeta', exact: true }).click()
   await page.getByRole('textbox', { name: 'Apunte' }).waitFor({ timeout: 2_000 })
+  await page.getByRole('alert').filter({ hasText: 'no pudo recordarla' }).waitFor()
 })
 
 test('startup loads local service tokens without waiting for remote service validation', async t => {

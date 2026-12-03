@@ -28,6 +28,66 @@ abrir `/estudio` o `/pizarra/`. **Ctrl+Q** guarda los cambios pendientes y vuelv
 al inicio sin cerrar la sesión. Si el guardado falla, la aplicación permanece
 abierta y muestra el error.
 
+El visor PDF incluye desplazamiento automático con el botón central del ratón,
+también en Linux Mint: hacer clic con la rueda y mover el ratón para regular la
+dirección y velocidad. **Esc** u otro clic lo detienen. Mantener la rueda pulsada
+permite desplazarse hasta soltarla. Los enlaces y campos conservan su gesto
+habitual. No requiere extensiones ni parámetros de Chrome.
+Prueba: `node --test tests/pdf-autoscroll.browser.mjs`.
+
+## Acceso a la carpeta en Linux Mint
+
+Con Chrome actualizado (incluida la instalación oficial `.deb`), Cursado guarda
+la referencia a la carpeta en IndexedDB. Guardar esa referencia y conservar el
+permiso de lectura y escritura son dos cosas distintas. Si al volver a entrar
+aparece **Recuperar permiso**, pulsarlo y elegir **Permitir en cada visita**
+cuando Chrome ofrezca esa opción. La recuperación usa la carpeta guardada sin
+abrir de nuevo el selector. Con permiso persistente y el disco montado en la
+misma ruta, el siguiente inicio la recupera automáticamente. Si Chrome no responde o rechaza el permiso,
+**Cambiar carpeta** permite seleccionar la misma carpeta en un nuevo clic.
+
+Si solo falla después de reiniciar Linux y la carpeta está en otra partición,
+comprobar el montaje antes de cambiar permisos. Abrir el disco en **Archivos**
+puede montarlo y hacer que vuelva a funcionar. Para conservarlo entre reinicios,
+abrir **Discos**, seleccionar esa partición y entrar a **Opciones de montaje**
+desde el engranaje. Desactivar los valores predeterminados de la sesión si hace
+falta, activar **Montar al iniciar el sistema**, identificar la partición por UUID
+y conservar un punto de montaje fijo, preferiblemente la ruta donde ya funciona.
+Si se cambia esa ruta, seleccionar la carpeta una vez desde la nueva ubicación.
+La web no puede montar discos ni editar `/etc/fstab`.
+[Funcionamiento del montaje con UDisks](https://storaged.org/udisks/docs/gdbus-org.freedesktop.UDisks2.Filesystem.html).
+
+Cursado diferencia los permisos de Chrome de la disponibilidad del disco.
+**Carpeta no disponible** conserva la referencia y reintenta cada cinco segundos
+mientras la pestaña está visible, al volver a la ventana o con **Reintentar acceso**.
+Un error o tiempo de espera de la consulta de permisos no se presenta como una
+revocación. Al volver a enfocar la ventana, un fallo de esa consulta conserva el
+editor y su borrador.
+
+Al seleccionar una carpeta se guarda un identificador en
+`.cursado-workspace.json` y en el registro de IndexedDB. En las restauraciones se
+comprueba esa identidad antes de crear subcarpetas: un punto de montaje vacío o
+una carpeta distinta no se inicializan automáticamente. No eliminar ese archivo.
+Los registros antiguos sin identificador requieren que ya exista `manifests`;
+la próxima selección explícita agrega la identificación sin modificar materiales.
+
+Usar el mismo perfil y la misma dirección del sitio; otro dominio, protocolo o
+puerto tiene almacenamiento y permisos independientes. El modo privado o borrar
+los datos del sitio impide conservar la referencia entre sesiones. Si el
+navegador no puede guardarla, Cursado permite trabajar durante la sesión y muestra
+un aviso. La solicitud de almacenamiento persistente protege IndexedDB frente
+al descarte automático; no sustituye el permiso para editar archivos.
+
+Este flujo depende de las capacidades del navegador, tanto en Windows como en
+Linux. [Permisos persistentes de Chrome](https://developer.chrome.com/blog/persistent-permissions-for-the-file-system-access-api).
+No se ha validado manualmente en un equipo Linux Mint. Las pruebas cubren
+restauración al recargar, permisos lentos, permiso persistente simulado,
+recuperación fallida, almacenamiento no disponible, montaje tardío, identidad
+incorrecta, conservación del borrador y la restauración de un handle
+real de OPFS tras cerrar por completo y volver a abrir Chrome. OPFS verifica la
+serialización en IndexedDB, no el diálogo de permisos de una carpeta externa.
+Ejecutar `npm run test:workspace-access` (en Windows, `npm.cmd`).
+
 ## Desarrollo y despliegue de Cursado
 
 Requiere Node.js 22.12 o posterior. Instalar ambos proyectos:

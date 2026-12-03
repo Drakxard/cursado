@@ -1,11 +1,32 @@
 "use client"
 
 import { isNativeReadOnly } from './native-workspace.ts'
+import { withWorkspaceFileLock } from './workspace-file-lock.ts'
 
 const WORKSPACE_DB_NAME = "local-workspace"
 const WORKSPACE_DB_VERSION = 1
 const WORKSPACE_STORE_NAME = "workspace"
 const WORKSPACE_ROOT_KEY = "root-handle"
+const WORKSPACE_STORAGE_TIMEOUT_MS = 10_000
+export const WORKSPACE_IDENTITY_FILE = ".cursado-workspace.json"
+export type WorkspaceAccessIssue = "permission" | "unavailable" | "mismatch" | "storage" | "check"
+
+export class WorkspaceAccessError extends Error {
+  readonly issue: WorkspaceAccessIssue
+  constructor(issue: WorkspaceAccessIssue, message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.issue = issue
+    this.name = "WorkspaceAccessError"
+  }
+}
+
+export function workspaceAccessIssue(error: unknown): WorkspaceAccessIssue {
+  if (error instanceof WorkspaceAccessError) return error.issue
+  const name = error instanceof Error ? error.name : ""
+  if (["NotAllowedError", "SecurityError"].includes(name)) return "permission"
+  if (["NotFoundError", "NotReadableError", "NoModificationAllowedError"].includes(name)) return "unavailable"
+  return "check"
+}
 const LEGACY_INSCREEN_BROWSER_HALF_KEY = "inscreen-config-half"
 export const INSCREEN_CONFIG_FILE_NAME = "User.InScreen"
 export const DRIVE_CONFIG_FILE_NAME = "User.Drive"
@@ -24,6 +45,58 @@ export type ServicesFileV1 = {
 type WorkspaceRecord = {
   id: string
   handle: FileSystemDirectoryHandle
+  workspaceId?: string
+}
+
+const workspaceIdentities = new WeakMap<FileSystemDirectoryHandle, string>()
+const restoredHandles = new WeakSet<FileSystemDirectoryHandle>()
+
+async function readWorkspaceIdentity(handle: FileSystemDirectoryHandle): Promise<string> {
+  const file = await (await handle.getFileHandle(WORKSPACE_IDENTITY_FILE)).getFile()
+  if (file.size > 1_024) throw new WorkspaceAccessError("mismatch", "La identificación de la carpeta no es válida.")
+  let identity: { version?: number; id?: string }
+  try { identity = JSON.parse(await file.text()) } catch (cause) {
+    throw new WorkspaceAccessError("mismatch", "No se pudo leer la identificación de la carpeta.", { cause })
+  }
+  if (identity?.version !== 1 || typeof identity.id !== "string" || !/^[a-f0-9-]{36}$/i.test(identity.id)) {
+    throw new WorkspaceAccessError("mismatch", "La identificación de la carpeta no es válida.")
+  }
+  return identity.id
+}
+
+async function bindWorkspaceIdentity(handle: FileSystemDirectoryHandle) {
+  return withWorkspaceFileLock("workspace-identity", async () => {
+    let id: string
+    try { id = await readWorkspaceIdentity(handle) } catch (error) {
+      if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error
+      id = crypto.randomUUID()
+      await writeTextFile(handle, WORKSPACE_IDENTITY_FILE, JSON.stringify({ version: 1, id }))
+      if (await readWorkspaceIdentity(handle) !== id) throw new WorkspaceAccessError("mismatch", "No se pudo verificar la identificación de la carpeta.")
+    }
+    workspaceIdentities.set(handle, id)
+    return id
+  })
+}
+
+// A granted browser permission does not mean that a secondary Linux partition
+// is mounted. Validate the saved identity before creating any directories.
+export async function verifyWorkspaceRoot(handle: FileSystemDirectoryHandle) {
+  const expected = workspaceIdentities.get(handle)
+  if (!expected && !restoredHandles.has(handle)) return
+  try {
+    const actual = await readWorkspaceIdentity(handle)
+    if (expected && actual !== expected) throw new WorkspaceAccessError("mismatch", "La ruta guardada contiene otra carpeta. Selecciona la carpeta correcta para continuar.")
+    workspaceIdentities.set(handle, actual)
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error
+    if (expected) throw new WorkspaceAccessError("unavailable", "No se encontró la carpeta guardada. Si está en otra partición, monta ese disco en la misma ruta y vuelve a intentar.", { cause: error })
+    // Legacy records have no identity yet. Require existing workspace folders;
+    // an empty mount point must never be initialized during automatic startup.
+    try { await handle.getDirectoryHandle("manifests") } catch (cause) {
+      if (!(cause instanceof DOMException && cause.name === "NotFoundError")) throw cause
+      throw new WorkspaceAccessError("unavailable", "La carpeta guardada no está disponible. Monta la partición o selecciona nuevamente tu carpeta.", { cause })
+    }
+  }
 }
 
 let cachedWorkspaceHandle: FileSystemDirectoryHandle | null = null
@@ -31,6 +104,9 @@ let workspaceHandleLoad: Promise<FileSystemDirectoryHandle | null> | null = null
 let readyWorkspaceHandle: FileSystemDirectoryHandle | null = null
 let readyInscreenConfigToken = ""
 let readyDriveConfigToken = ""
+let workspacePersistenceError = ""
+
+export function getWorkspacePersistenceError() { return workspacePersistenceError }
 
 function normalizeServicesFile(value: unknown): ServicesFileV1 {
   const input = value && typeof value === "object" ? value as Record<string, unknown> : {}
@@ -104,7 +180,7 @@ function openWorkspaceDb() {
     const timeout = window.setTimeout(() => {
       expired = true
       reject(new Error("El navegador no pudo abrir la carpeta guardada a tiempo. Cierra otras pestañas de Cursado e intenta de nuevo."))
-    }, 750)
+    }, WORKSPACE_STORAGE_TIMEOUT_MS)
 
     request.onupgradeneeded = () => {
       const database = request.result
@@ -144,7 +220,7 @@ async function withStore<T>(mode: IDBTransactionMode, handler: (store: IDBObject
       const timeout = window.setTimeout(() => {
         reject(new Error("No se pudo recuperar la carpeta guardada. Selecciona la carpeta para continuar."))
         try { transaction.abort() } catch {}
-      }, 750)
+      }, WORKSPACE_STORAGE_TIMEOUT_MS)
       transaction.oncomplete = () => { window.clearTimeout(timeout); resolve(result) }
       transaction.onerror = () => { window.clearTimeout(timeout); reject(transaction.error ?? new Error("No se pudo completar la transaccion.")) }
       transaction.onabort = () => { window.clearTimeout(timeout); reject(transaction.error ?? new Error("La transaccion fue abortada.")) }
@@ -170,7 +246,14 @@ export async function loadWorkspaceHandle() {
   workspaceHandleLoad = withStore<FileSystemDirectoryHandle | null>("readonly", (store) => {
     return new Promise<FileSystemDirectoryHandle | null>((resolve, reject) => {
       const request = store.get(WORKSPACE_ROOT_KEY)
-      request.onsuccess = () => resolve((request.result as WorkspaceRecord | undefined)?.handle ?? null)
+      request.onsuccess = () => {
+        const record = request.result as WorkspaceRecord | undefined
+        if (record?.handle) {
+          restoredHandles.add(record.handle)
+          if (record.workspaceId) workspaceIdentities.set(record.handle, record.workspaceId)
+        }
+        resolve(record?.handle ?? null)
+      }
       request.onerror = () => reject(request.error ?? new Error("No se pudo leer la carpeta guardada."))
     })
   })
@@ -184,13 +267,19 @@ export async function loadWorkspaceHandle() {
 }
 
 export async function persistWorkspaceHandle(handle: FileSystemDirectoryHandle) {
+  const workspaceId = await bindWorkspaceIdentity(handle)
   await withStore<void>("readwrite", (store) => {
     store.put({
       id: WORKSPACE_ROOT_KEY,
       handle,
+      workspaceId,
     } satisfies WorkspaceRecord)
   })
   cachedWorkspaceHandle = handle
+  workspacePersistenceError = ""
+  // Storage persistence protects IndexedDB from eviction. Folder permission is
+  // separate and remains controlled by requestPermission and the browser.
+  try { void navigator.storage?.persist?.().catch(() => {}) } catch {}
 }
 
 export async function clearLegacyInscreenBrowserHalf() {
@@ -273,10 +362,8 @@ export async function queryWorkspacePermission(handle: FileSystemDirectoryHandle
   try {
     return await Promise.race([
       handle.queryPermission({ mode }),
-      new Promise<PermissionState>(resolve => { timeout = setTimeout(() => resolve("prompt"), 500) }),
+      new Promise<PermissionState>((_, reject) => { timeout = setTimeout(() => reject(new WorkspaceAccessError("check", "Chrome no respondió al consultar el permiso de la carpeta. Reintenta el acceso; esto no significa que hayas perdido el permiso.")), 10_000) }),
     ])
-  } catch {
-    return "prompt" as PermissionState
   } finally {
     clearTimeout(timeout)
   }
@@ -292,6 +379,7 @@ export async function requestWorkspacePermission(handle: FileSystemDirectoryHand
 
 export async function ensureWorkspaceSubdirectories(rootHandle: FileSystemDirectoryHandle) {
   if (isNativeReadOnly()) return
+  await verifyWorkspaceRoot(rootHandle)
   await Promise.all(
     ["cronograma", "teoria", "practica", "audio", "manifests"].map((directoryName) =>
       rootHandle.getDirectoryHandle(directoryName, { create: true })
@@ -302,10 +390,14 @@ export async function ensureWorkspaceSubdirectories(rootHandle: FileSystemDirect
 export async function pickWorkspaceRootHandle(startIn?: FileSystemDirectoryHandle) {
   // Invoke the native prompt directly in the click, before any asynchronous work.
   // Selecting with readwrite already grants permission; do not request it twice.
-  const handle = await window.showDirectoryPicker({ mode: "readwrite", ...(startIn ? { startIn } : {}) })
+  const handle = await window.showDirectoryPicker({ id: "cursado-workspace", mode: "readwrite", ...(startIn ? { startIn } : {}) })
+  await bindWorkspaceIdentity(handle)
   await ensureWorkspaceSubdirectories(handle)
   // A blocked browser database must not invalidate a folder the user just allowed.
-  try { await persistWorkspaceHandle(handle) } catch { cachedWorkspaceHandle = handle }
+  try { await persistWorkspaceHandle(handle) } catch {
+    cachedWorkspaceHandle = handle
+    workspacePersistenceError = "La carpeta funciona en esta sesión, pero el navegador no pudo recordarla. Revisa que no estés en modo privado y que se permita guardar datos del sitio. Al volver a abrir Cursado puede pedirte seleccionarla otra vez."
+  }
   setReadyWorkspaceHandle(handle)
   return handle
 }

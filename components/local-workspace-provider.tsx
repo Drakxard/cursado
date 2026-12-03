@@ -1,6 +1,6 @@
 "use client"
 
-import { createContext, useContext, useEffect, useMemo, useState } from "react"
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react"
 import { usePathname } from "next/navigation"
 import QRCode from "qrcode"
 import { ServicesEditor } from "@/components/services-editor"
@@ -17,8 +17,12 @@ import {
   loadDriveFileHalf,
   loadServicesFile,
   loadWorkspaceHandle,
+  getWorkspacePersistenceError,
+  workspaceAccessIssue,
+  type WorkspaceAccessIssue,
   pickWorkspaceRootHandle,
   queryWorkspacePermission,
+  requestWorkspacePermission,
   persistServicesFile,
   removeLegacyServiceFiles,
   removeServicesFile,
@@ -71,33 +75,43 @@ function WorkspaceModal({
   bootState,
   error,
   canRecover,
+  authorizing,
+  accessIssue,
+  retrying,
+  onRetry,
   onRecover,
   onSelect,
 }: {
   bootState: Exclude<LocalWorkspaceBootState, "ready">
   error: string
   canRecover: boolean
+  authorizing: boolean
+  accessIssue: WorkspaceAccessIssue
+  retrying: boolean
+  onRetry: () => void
   onRecover: () => Promise<void>
   onSelect: () => Promise<void>
 }) {
   const isRecovering = bootState === "recover"
   const isUnsupported = bootState === "unsupported"
+  const unavailable = accessIssue === "unavailable"
   if (bootState === "checking") return null
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/15 px-5">
       <div role="dialog" aria-modal="true" aria-labelledby="workspace-title" className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-5 text-slate-900 shadow-lg">
         <h2 id="workspace-title" className="text-base font-medium">
-          {isUnsupported ? "Navegador no compatible" : isRecovering ? "Sin acceso a la carpeta" : "Selecciona tu carpeta"}
+          {isUnsupported ? "Navegador no compatible" : isRecovering ? unavailable ? "Carpeta no disponible" : "Sin acceso a la carpeta" : "Selecciona tu carpeta"}
         </h2>
         <p className="mt-2 text-sm text-slate-600">
-          {isUnsupported ? "Abre Cursado en Chrome o Edge." : isRecovering ? "Recupera el permiso o elige otra carpeta." : "Elige la carpeta de tus materiales."}
+          {isUnsupported ? "Abre Cursado en una versión actual de Chrome o Edge, también en Linux Mint. Este navegador no permite leer y guardar directamente en tu carpeta." : isRecovering && unavailable ? "La carpeta sigue guardada. Si está en otra partición, abre ese disco en Archivos para montarlo. Cursado volverá a comprobar el acceso automáticamente. Para evitarlo al reiniciar Linux, configura el montaje al inicio en Discos, conservando la misma ruta." : isRecovering && accessIssue === "permission" && canRecover ? "Chrome necesita confirmar el permiso de la carpeta guardada. Si ya elegiste «Permitir en cada visita», comprueba también que el disco esté montado en la misma ruta." : isRecovering ? "No se pudo comprobar el acceso a tu carpeta. Puedes reintentarlo sin volver a seleccionarla." : "Elige la carpeta de tus materiales."}
         </p>
-        {error === "No se pudo abrir la carpeta. Intenta seleccionarla de nuevo." ? <p role="alert" className="mt-2 text-sm text-red-700">{error}</p> : null}
+        {error ? <p role="alert" className="mt-2 text-sm text-red-700">{error}</p> : null}
         <div className="mt-4 flex flex-wrap gap-2">
-          {isRecovering && canRecover ? (
-            <button type="button" onClick={() => void onRecover()} className="rounded-lg bg-slate-900 px-3 py-2 text-sm text-white">
-              Recuperar permiso
+          {isRecovering ? <button type="button" disabled={retrying} onClick={onRetry} className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">{retrying ? "Comprobando acceso…" : "Reintentar acceso"}</button> : null}
+          {isRecovering && canRecover && accessIssue === "permission" ? (
+            <button type="button" disabled={authorizing} onClick={() => void onRecover()} className="rounded-lg bg-slate-900 px-3 py-2 text-sm text-white disabled:opacity-50">
+              {authorizing ? "Esperando permiso…" : "Recuperar permiso"}
             </button>
           ) : null}
           {!isUnsupported ? (
@@ -373,6 +387,12 @@ export function LocalWorkspaceProvider({
     enabled ? "prompt" : "granted"
   )
   const [error, setError] = useState("")
+  const [persistenceWarning, setPersistenceWarning] = useState("")
+  const [authorizing, setAuthorizing] = useState(false)
+  const workspaceAction = useRef(0)
+  const [accessIssue, setAccessIssue] = useState<WorkspaceAccessIssue>("check")
+  const [bootstrapAttempt, setBootstrapAttempt] = useState(0)
+  const [retrying, setRetrying] = useState(false)
   const [apiReloadOpen, setApiReloadOpen] = useState(false)
   const [recoveryDismissed, setRecoveryDismissed] = useState(false)
   const [replacingServices, setReplacingServices] = useState(false)
@@ -418,21 +438,28 @@ export function LocalWorkspaceProvider({
     }
 
     let cancelled = false
+    const action = ++workspaceAction.current
+    const stopped = () => cancelled || action !== workspaceAction.current
+    setAuthorizing(false)
+    setRetrying(true)
     setReadyWorkspaceHandle(null)
-    setBootState("checking")
+    if (!bootstrapAttempt) setBootState("checking")
     setError("")
 
     const timeout = window.setTimeout(() => {
+      if (stopped()) return
       cancelled = true
       setReadyWorkspaceHandle(null)
       setRootHandle(null)
       setError("La recuperación de la carpeta tardó demasiado. Puedes recuperar el permiso o seleccionar otra carpeta.")
+      setAccessIssue("check")
+      setRetrying(false)
       setBootState("recover")
-    }, 20_000)
+    }, 45_000)
 
     const bootstrap = async () => {
       if (!supportsWorkspacePicker()) {
-        if (cancelled) return
+        if (stopped()) return
         setReadyWorkspaceHandle(null)
         setPermissionState("unsupported")
         setBootState("unsupported")
@@ -442,32 +469,33 @@ export function LocalWorkspaceProvider({
       try {
         const storedHandle = await loadWorkspaceHandle()
         if (!storedHandle) {
-          if (cancelled) return
+          if (stopped()) return
           setStoredHandle(null)
           setPermissionState("prompt")
           setBootState("prompt")
           return
         }
 
-        if (cancelled) return
+        if (stopped()) return
         setStoredHandle(storedHandle)
 
         const permission = await queryWorkspacePermission(storedHandle)
-        if (cancelled) return
+        if (stopped()) return
         if (permission !== "granted") {
-          if (cancelled) return
+          if (stopped()) return
           setReadyWorkspaceHandle(null)
           setRootHandle(null)
           setPermissionState(permission)
+          setAccessIssue("permission")
           setError("La carpeta local ya esta guardada, pero el navegador necesita recuperar el permiso.")
           setBootState("recover")
           return
         }
 
         await ensureWorkspaceSubdirectories(storedHandle)
-        if (cancelled) return
+        if (stopped()) return
         const unlocked = await unlockWorkspaceServices(storedHandle, false).catch(() => ({ ok: false, error: "No se pudo leer User.Services." }))
-        if (cancelled) return
+        if (stopped()) return
         if (!unlocked.ok || unlocked.error) setError(unlocked.error)
         if (isInscreenConfigurationSkipped()) setReadyInscreenConfigToken("")
         setReadyWorkspaceHandle(storedHandle)
@@ -475,20 +503,30 @@ export function LocalWorkspaceProvider({
         setPermissionState("granted")
         setBootState("ready")
       } catch (workspaceError) {
-        if (cancelled) return
+        if (stopped()) return
         setReadyWorkspaceHandle(null)
+        setRootHandle(null)
+        setAccessIssue(workspaceAccessIssue(workspaceError))
         setError(workspaceError instanceof Error ? workspaceError.message : "No se pudo restaurar la carpeta local.")
         setBootState("recover")
       }
     }
 
-    void bootstrap().finally(() => window.clearTimeout(timeout))
+    void bootstrap().finally(() => { window.clearTimeout(timeout); if (!stopped()) setRetrying(false) })
 
     return () => {
       cancelled = true
       window.clearTimeout(timeout)
     }
-  }, [enabled])
+  }, [enabled, bootstrapAttempt])
+
+  useEffect(() => {
+    if (!enabled || bootState !== "recover" || accessIssue !== "unavailable" || retrying) return
+    const retry = () => { if (document.visibilityState === "visible") setBootstrapAttempt(attempt => attempt + 1) }
+    const timer = window.setTimeout(retry, 5_000)
+    window.addEventListener("focus", retry)
+    return () => { window.clearTimeout(timer); window.removeEventListener("focus", retry) }
+  }, [enabled, bootState, accessIssue, retrying])
 
   useEffect(() => {
     if (!enabled || !rootHandle) return
@@ -496,7 +534,10 @@ export function LocalWorkspaceProvider({
     let cancelled = false
 
     const validatePermission = async () => {
-      const restoredPermission = await queryWorkspacePermission(rootHandle)
+      // A failed/timed-out query is not a revocation. Keep the editor mounted
+      // and leave the next focus or actual filesystem operation to retry.
+      let restoredPermission: PermissionState
+      try { restoredPermission = await queryWorkspacePermission(rootHandle) } catch { return }
       if (restoredPermission === "granted") return
 
       if (cancelled) return
@@ -504,6 +545,7 @@ export function LocalWorkspaceProvider({
       setRootHandle(null)
       setStoredHandle(rootHandle)
       setPermissionState(restoredPermission)
+      setAccessIssue("permission")
       setBootState("recover")
       setError("Se perdio el permiso de la carpeta local. Recupera el permiso para continuar.")
     }
@@ -593,34 +635,68 @@ export function LocalWorkspaceProvider({
   }, [bootState, enabled, rootHandle])
 
   const reselectWorkspace = async (startIn?: FileSystemDirectoryHandle) => {
+    const action = ++workspaceAction.current
+    setRetrying(false)
+    setAuthorizing(false)
     try {
       setError("")
       setBootState("checking")
       const handle = await pickWorkspaceRootHandle(startIn)
+      if (action !== workspaceAction.current) return
+      setPersistenceWarning(getWorkspacePersistenceError())
       setReadyWorkspaceHandle(null)
       setReadyInscreenConfigToken("")
       setRootHandle(handle)
       setStoredHandle(handle)
       setPermissionState("granted")
       const unlocked = await unlockWorkspaceServices(handle, false).catch(() => ({ ok: false, error: "No se pudo leer User.Services." }))
+      if (action !== workspaceAction.current) return
       if (!unlocked.ok || unlocked.error) setError(unlocked.error)
       setReadyWorkspaceHandle(handle)
       setBootState("ready")
     } catch (workspaceError) {
+      if (action !== workspaceAction.current) return
       setReadyWorkspaceHandle(null)
       setReadyInscreenConfigToken("")
       setReadyDriveConfigToken("")
       setRootHandle(null)
+      setAccessIssue(workspaceAccessIssue(workspaceError))
       setPermissionState("prompt")
       setBootState(supportsWorkspacePicker() ? (storedHandle ? "recover" : "prompt") : "unsupported")
-      setError(workspaceError instanceof DOMException && workspaceError.name === "AbortError" ? "" : "No se pudo abrir la carpeta. Intenta seleccionarla de nuevo.")
+      setError(workspaceError instanceof DOMException && workspaceError.name === "AbortError" ? "" : workspaceError instanceof Error ? workspaceError.message : "No se pudo abrir la carpeta. Intenta seleccionarla de nuevo.")
     }
   }
 
   const recoverWorkspacePermission = async () => {
-    // Re-authorize through Chrome's picker rather than a stale handle's silent
-    // requestPermission result. This call stays inside the original click.
-    await reselectWorkspace(storedHandle ?? undefined)
+    if (!storedHandle || authorizing) return
+    const action = ++workspaceAction.current
+    setAuthorizing(true)
+    setError("")
+    try {
+      // This must run in the click, before IndexedDB or any other await. On a
+      // restored handle Chrome can offer persistent access on every visit.
+      const permission = await requestWorkspacePermission(storedHandle)
+      if (action !== workspaceAction.current) return
+      setPermissionState(permission)
+      if (permission !== "granted") {
+        setAccessIssue("permission")
+        setError("El navegador no concedió acceso. Puedes volver a intentarlo o usar «Cambiar carpeta» para seleccionar la misma carpeta nuevamente.")
+        return
+      }
+      await ensureWorkspaceSubdirectories(storedHandle)
+      const unlocked = await unlockWorkspaceServices(storedHandle, false).catch(() => ({ ok: false, error: "No se pudo leer User.Services." }))
+      if (action !== workspaceAction.current) return
+      setError(unlocked.error)
+      setReadyWorkspaceHandle(storedHandle)
+      setRootHandle(storedHandle)
+      setBootState("ready")
+    } catch (workspaceError) {
+      if (action !== workspaceAction.current) return
+      setAccessIssue(workspaceAccessIssue(workspaceError))
+      setError(workspaceError instanceof Error ? workspaceError.message : "No se pudo abrir la carpeta guardada. Intenta seleccionarla nuevamente.")
+    } finally {
+      if (action === workspaceAction.current) setAuthorizing(false)
+    }
   }
 
   const nextConfigStep = () => {
@@ -850,6 +926,7 @@ export function LocalWorkspaceProvider({
     <LocalWorkspaceContext.Provider value={value}>
       {enabled ? <LocalFetchInterceptor /> : null}
       {!enabled || isReady || canRenderBeforeWorkspaceReady ? children : null}
+      {enabled && isReady && persistenceWarning ? <div role="alert" className="fixed bottom-4 left-4 right-4 z-[100] rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 sm:left-auto sm:max-w-md">{persistenceWarning}<button type="button" className="ml-2 underline" onClick={() => setPersistenceWarning("")}>Cerrar</button></div> : null}
       {enabled && rootHandle && apiReloadOpen && !recoveryDismissed ? (
         <Dialog open onOpenChange={open => { if (!open && !savingConfig) dismissApiReload() }}>
           <DialogContent className="z-[150] max-h-[85dvh] overflow-y-auto rounded-2xl sm:max-w-2xl">
@@ -917,8 +994,12 @@ export function LocalWorkspaceProvider({
           bootState={bootState}
           error={error}
           canRecover={Boolean(storedHandle)}
+          authorizing={authorizing}
+          accessIssue={accessIssue}
+          retrying={retrying}
+          onRetry={() => setBootstrapAttempt(attempt => attempt + 1)}
           onRecover={recoverWorkspacePermission}
-          onSelect={() => reselectWorkspace()}
+          onSelect={() => reselectWorkspace(storedHandle ?? undefined)}
         />
       ) : null}
     </LocalWorkspaceContext.Provider>
