@@ -70,6 +70,7 @@ export class BranchLayer {
     const pad = 4 / Math.max(.01, this.host.camera().scale);
     let target: string | undefined;
     for (const id of this.index.enabled) {
+      if (!this.index.children.get(id)?.length) continue;
       if (moving.has(id) || !this.isVisible(id) || objectsMap(this.host.doc).get(id)?.get("locked") === true) continue;
       const r = this.host.bounds(id);
       if (!r) continue;
@@ -317,6 +318,7 @@ export class BranchLayer {
             y: (Math.min(p.y, ...rows.map((r) => r.y)) - 44) * scale + cy,
           };
       }
+      if (!this.index.children.get(id)?.length) continue;
       let button = this.buttons.get(id);
       if (!button) {
         button = document.createElement("button");
@@ -340,7 +342,7 @@ export class BranchLayer {
       button.textContent = open ? "<" : ">";
       button.setAttribute("aria-label", open ? "Compactar rama" : "Expandir rama");
       button.setAttribute("aria-expanded", String(open));
-      button.title = `${open ? "Compactar" : "Expandir"} rama (Ctrl+Enter)`;
+      button.title = `${open ? "Compactar" : "Expandir"} rama`;
       button.style.left = `${(p.x + p.width + 5) * scale + cx}px`;
       button.style.top = `${(startY - 14) * scale + cy}px`;
       button.disabled = objectsMap(this.host.doc).get(id)?.get("locked") === true;

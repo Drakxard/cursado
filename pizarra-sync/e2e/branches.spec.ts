@@ -75,6 +75,80 @@ async function select(page: Page, id = "root") {
 const editor = (page: Page) => page.locator(".komu-text-editor[contenteditable=true]");
 const toggle = (page: Page, id = "root") => page.locator(`[data-branch-toggle="${id}"]`);
 
+test("arrows navigate siblings, ancestors and folded descendants without moving objects", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-keyboard"));
+  try {
+    await seed(a.page, [
+      { id: "lower", x: 390, y: 320, runs: [{ text: "Lower" }], branchParent: "root" },
+      { id: "upper", x: 390, y: 160, runs: [{ text: "Upper" }], branchParent: "root", branchCollapsed: true },
+      { id: "detail", x: 650, y: 160, runs: [{ text: "Detail" }], branchParent: "upper" },
+    ]);
+    await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("root").set("branchCollapsed", true));
+    const before = await a.page.evaluate(() => [...(window as any).__komuboard.doc.getMap("objects").values()]
+      .map((m: any) => [m.get("id"), m.get("x"), m.get("y")]));
+    await select(a.page);
+    const selected = () => a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.selectedIds());
+    for (const [key, id] of [
+      ["ArrowLeft", "root"], ["ArrowUp", "root"], ["ArrowRight", "upper"],
+      ["ArrowDown", "lower"], ["ArrowDown", "lower"], ["ArrowRight", "lower"],
+      ["ArrowUp", "upper"], ["ArrowRight", "detail"], ["ArrowLeft", "upper"],
+      ["ArrowLeft", "root"],
+    ]) {
+      await a.page.keyboard.press(key!);
+      await expect.poll(selected).toEqual([id]);
+    }
+    await expect(toggle(a.page, "lower")).toHaveCount(0);
+    await expect(toggle(a.page, "detail")).toHaveCount(0);
+    await expect(toggle(a.page, "upper")).toHaveText("<");
+    expect(await a.page.evaluate(() => [...(window as any).__komuboard.doc.getMap("objects").values()]
+      .map((m: any) => [m.get("id"), m.get("x"), m.get("y")]))).toEqual(before);
+  } finally { await a.close(); }
+});
+
+test("Ctrl+Enter appends children to existing folded branches and leaves the editor arrow keys intact", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-append"));
+  try {
+    await seed(a.page, [
+      { id: "first", x: 390, y: 160, runs: [{ text: "First" }], branchParent: "root" },
+      { id: "detail", x: 650, y: 250, runs: [{ text: "Detail" }], branchParent: "first" },
+    ]);
+    await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("root").set("branchCollapsed", true));
+    await select(a.page);
+    await a.page.keyboard.press("Control+Enter");
+    await expect(editor(a.page)).toBeFocused();
+    await editor(a.page).fill("New");
+    await editor(a.page).press("ArrowLeft");
+    await editor(a.page).press("X");
+    await expect(editor(a.page)).toHaveText("NeXw");
+    await editor(a.page).press("Control+Enter");
+    const rows = await children(a.page);
+    expect(rows).toHaveLength(2);
+    expect(rows[1].runs.map((r: any) => r.text).join("")).toBe("NeXw");
+    expect(rows[1].y).toBeGreaterThan(Number((await objJSON(a.page, "detail"))!.y));
+    await select(a.page, rows[1].id);
+    await expect(toggle(a.page, rows[1].id)).toHaveCount(0);
+    await a.page.keyboard.press("Control+Enter");
+    await expect(editor(a.page)).toBeFocused();
+    await editor(a.page).press("Escape");
+    await expect(toggle(a.page, rows[1].id)).toHaveCount(0);
+    expect(await children(a.page, rows[1].id)).toHaveLength(0);
+  } finally { await a.close(); }
+});
+
+test("arrows select adjacent ordinary objects without translating them", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("object-keyboard"));
+  try {
+    await seed(a.page, [{ id: "near", x: 390, y: 160, runs: [{ text: "Near" }] }]);
+    await select(a.page);
+    await a.page.keyboard.press("ArrowRight");
+    expect(await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.selectedIds())).toEqual(["near"]);
+    await a.page.keyboard.press("ArrowLeft");
+    expect(await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.selectedIds())).toEqual(["root"]);
+    expect((await objJSON(a.page, "root"))!.x).toBe(100);
+    expect((await objJSON(a.page, "near"))!.x).toBe(390);
+  } finally { await a.close(); }
+});
+
 test("branch controls, edges and floating bars follow the content zoom", async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-zoom"));
   try {
@@ -156,7 +230,7 @@ test("images 1–4: immediate editor, independent rich rows, edge selector and r
   await select(a.page);
   await a.page.keyboard.press("Control+Enter");
   await expect(editor(a.page)).toBeFocused();
-  await expect(toggle(a.page)).toHaveText("<");
+  await expect(toggle(a.page)).toHaveCount(0);
   await expect(a.page.locator('[data-branch-edge="root"]')).toBeVisible();
   await a.page.screenshot({ path: testInfo.outputPath("initial-editor.png") });
   await editor(a.page).fill(
@@ -165,7 +239,7 @@ test("images 1–4: immediate editor, independent rich rows, edge selector and r
   await editor(a.page).press("Control+Enter");
   await expect.poll(async () => (await children(a.page)).length).toBe(3);
   const rows = await children(a.page);
-  for (const row of rows) await expect(toggle(a.page, row.id)).toHaveText(">");
+  for (const row of rows) await expect(toggle(a.page, row.id)).toHaveCount(0);
   const edgePoint = await a.page.locator('[data-branch-edge="root"]').evaluate((el) => {
     const path = el as SVGPathElement,
       at = path.getPointAtLength(30),
@@ -178,7 +252,8 @@ test("images 1–4: immediate editor, independent rich rows, edge selector and r
   await a.page.getByRole("button", { name: "⋖ Implicación", exact: true }).click();
   await expect.poll(async () => (await objJSON(a.page, "root"))?.branchMode).toBe("implication");
   await a.page.screenshot({ path: testInfo.outputPath("implication-rows.png") });
-  await toggle(a.page, rows[0].id).click();
+  await select(a.page, rows[0].id);
+  await a.page.keyboard.press("Control+Enter");
   await editor(a.page).fill("Detalle");
   await editor(a.page).press("Control+Enter");
   const detail = (await children(a.page, rows[0].id))[0];
@@ -189,7 +264,7 @@ test("images 1–4: immediate editor, independent rich rows, edge selector and r
   await expect(a.page.locator(`.komu-text[data-id="${rows[0].id}"]`)).toBeVisible();
   await expect(a.page.locator(`.komu-text[data-id="${detail.id}"]`)).toHaveCount(0);
   await select(a.page);
-  await a.page.keyboard.press("Control+Enter");
+  await toggle(a.page).click();
   await a.page.keyboard.press("Control+a");
   expect(
     await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.selectedIds()),
@@ -234,7 +309,9 @@ test("paste ignores source layout and periods create independent branch rows", a
     for (let i = 1; i < rows.length; i++) expect(rows[i].y).toBeGreaterThan(rows[i - 1].y);
     await a.page.keyboard.press("Control+z");
     expect(await children(a.page)).toHaveLength(0);
-    await toggle(a.page).click();
+    await expect(toggle(a.page)).toHaveCount(0);
+    await select(a.page);
+    await a.page.keyboard.press("Control+Enter");
     await a.page.evaluate(() => navigator.clipboard.writeText("Aislamiento. Eliminación. Valor 3.14."));
     await editor(a.page).press("Control+v");
     await editor(a.page).press("Control+Enter");
@@ -282,7 +359,9 @@ test("copied line wraps join sentences; only periods, numbering and bullets crea
       }
       await a.page.keyboard.press("Control+z");
       expect(await children(a.page)).toHaveLength(0);
-      await toggle(a.page).click();
+      await expect(toggle(a.page)).toHaveCount(0);
+      await select(a.page);
+      await a.page.keyboard.press("Control+Enter");
     }
     await editor(a.page).press("Escape");
   } finally { await a.close(); }
@@ -643,8 +722,9 @@ test("HTML lists keep numbering, marks and links; empty draft and undo never lea
   await a.page.keyboard.press("Control+Enter");
   await editor(a.page).press("Escape");
   expect(await children(a.page)).toHaveLength(0);
-  await expect(toggle(a.page)).toHaveText(">");
-  await toggle(a.page).click();
+  await expect(toggle(a.page)).toHaveCount(0);
+  await select(a.page);
+  await a.page.keyboard.press("Control+Enter");
   await a.page.evaluate(async () => {
     await navigator.clipboard.write([
       new ClipboardItem({

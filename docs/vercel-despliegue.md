@@ -7,6 +7,20 @@ Para publicar desde la CLI, usar el proyecto existente `cursado` y conservar
 `.vercelignore`: excluye secretos locales, resultados de pruebas y paquetes
 generados, que el comando de compilación reconstruye en Vercel.
 
+Los comandos de Vercel pasan por `scripts/vercel-command.mjs`. Este conserva el
+entorno de compilación y elimina únicamente las variantes de `npm_config_cache_dir`,
+una opción ajena a npm que algunos entornos de instalación inyectan. `npm_config_cache`
+se conserva. Los scripts nativos necesarios se declaran con versiones concretas
+en `package.json`, según la [política de scripts de npm](https://docs.npmjs.com/cli/commands/npm-install-scripts/).
+
+La pizarra separa React, Konva y la sincronización en paquetes reutilizables.
+A-Frame se carga al entrar a realidad virtual; su módulo precompilado tiene un
+presupuesto explícito de 1500 kB, independiente del tamaño del código inicial.
+La pizarra antigua comprueba presupuestos separados: 800 kB por entrada, 750 kB
+para el motor matemático, 4800 kB para Plotly y 500 kB para los demás módulos.
+Plotly se solicita al abrir el graficador. `BUILD_PROFILE=1` habilita el diagnóstico
+de tiempos de plugins de Rolldown cuando se quiera investigar el rendimiento de compilación.
+
 El inicio, las pizarras privadas y el organizador local pueden compilarse y
 abrirse sin claves de proveedores. No se necesita `DATABASE_URL` en el modo
 local actual. Configurar únicamente los servicios que se quieran utilizar.

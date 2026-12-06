@@ -1,4 +1,3 @@
-"use client"
 // Reused from the current board, including playback sync and segment controls.
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 type Tool = string

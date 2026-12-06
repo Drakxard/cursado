@@ -955,7 +955,8 @@ const shortcutsDialog = createDialog({
     `<div class="kbd-row"><span data-i18n="shortcuts.groupUngroup">Group / ungroup</span><span><kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">G</kbd> / <kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">${SHIFT_KEY}</kbd> <kbd class="kbd">G</kbd></span></div>` +
     `<div class="kbd-row"><span data-i18n="shortcuts.lockUnlock">Lock / unlock (toggle)</span><span><kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">L</kbd></span></div>` +
     '<div class="kbd-row"><span data-i18n="shortcuts.rotate">Rotate (±15° / ±90° with Shift)</span><span><kbd class="kbd">[</kbd> / <kbd class="kbd">]</kbd></span></div>' +
-    '<div class="kbd-row"><span data-i18n="shortcuts.nudge">Nudge selection (1px / 10px with Shift)</span><span><kbd class="kbd">←</kbd> <kbd class="kbd">↑</kbd> <kbd class="kbd">↓</kbd> <kbd class="kbd">→</kbd></span></div>' +
+    '<div class="kbd-row"><span data-i18n="shortcuts.navigate">Navigate adjacent elements (tree: siblings / parent / child)</span><span><kbd class="kbd">←</kbd> <kbd class="kbd">↑</kbd> <kbd class="kbd">↓</kbd> <kbd class="kbd">→</kbd></span></div>' +
+    `<div class="kbd-row"><span data-i18n="shortcuts.createChild">Create child node</span><span><kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">Enter</kbd></span></div>` +
     `<div class="kbd-row"><span data-i18n="shortcuts.zorder">Bring to front / send to back</span><span><kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">]</kbd> / <kbd class="kbd">[</kbd></span></div>` +
     `<div class="kbd-row"><span data-i18n="common.undo">Undo</span><span><kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">Z</kbd></span></div>` +
     `<div class="kbd-row"><span data-i18n="common.redo">Redo</span><span><kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">${SHIFT_KEY}</kbd> <kbd class="kbd">Z</kbd></span></div>` +
@@ -999,7 +1000,7 @@ window.addEventListener("keydown", (e) => {
   }
   if (isTyping(e.target)) return;
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.repeat && !document.querySelector(".vr-root")) {
-    e.preventDefault(); canvas.toggleBranchSelection(); return;
+    e.preventDefault(); canvas.createBranchChildSelection(); return;
   }
   // VR mode owns the keyboard while its scene is up (vr/vr-mode.ts): its handler drives the VR
   // tools, A-Frame's wasd-controls handle movement, and only ⌘Z/⌘⇧Z/⌘Y should land here (undo on
@@ -1074,8 +1075,7 @@ window.addEventListener("keydown", (e) => {
     }
     return;
   }
-  // Arrow keys nudge the selection 1 world px (⇧ 10). Only with a selection — otherwise the arrows
-  // stay free for future canvas panning / a11y focus traversal.
+  // Arrow keys select adjacent objects; branches follow siblings / parent / children.
   if (
     (e.key === "ArrowLeft" ||
       e.key === "ArrowRight" ||
@@ -1086,10 +1086,7 @@ window.addEventListener("keydown", (e) => {
     !e.altKey
   ) {
     if (canvas.hasSelection()) {
-      const step = e.shiftKey ? 10 : 1;
-      const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
-      const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
-      canvas.nudgeSelection(dx, dy);
+      canvas.navigateSelection(e.key);
       e.preventDefault();
     }
     return;

@@ -2052,6 +2052,39 @@ export class TextLayer {
     if (map.get("branchCollapsed") !== false) map.set("branchCollapsed", false);
   }
 
+  /** Start a new child even when the selected node already has descendants. */
+  createBranchChild(id: string): void {
+    const map = this.objects.get(id);
+    if (!map || map.get("locked") === true || map.get("type") === "connector" || !this.branches.isVisible(id)) return;
+    if (this.edit) this.commit();
+    const p = this.worldRectOf(id, true);
+    if (!p) return;
+    const children = this.branches.index.children.get(id) ?? [];
+    const rows = children.flatMap((child) => {
+      const rect = this.worldRectOf(child, true);
+      return rect ? [rect] : [];
+    });
+    const descendants = [...this.branches.index.descendants(id)].flatMap((child) => {
+      const rect = this.worldRectOf(child, true);
+      return rect ? [rect] : [];
+    });
+    this.branches.clearEdge();
+    this.opts.doc.transact(() => {
+      map.set("branchEnabled", true);
+      map.set("branchCollapsed", false);
+    });
+    const obj = this.readObj(id);
+    this.openEditor({
+      id: null,
+      branchParent: id,
+      x: rows.length ? Math.min(...rows.map((r) => r.x)) : p.x + p.width + 170,
+      y: descendants.length ? Math.max(...descendants.map((r) => r.y + r.height)) + 8 : p.y,
+      fontSize: obj?.type === "text" ? obj.fontSize : DEFAULT_TEXT_SIZE,
+      fontFamily: obj?.type === "text" ? obj.fontFamily : DEFAULT_TEXT_FONT,
+      align: "left",
+    });
+  }
+
   private updateBranchDraft(): void {
     const e = this.edit;
     this.branches.draft = e?.branchParent
@@ -2088,7 +2121,7 @@ export class TextLayer {
         probe.innerHTML = runsToHtml(line);
         return Math.max(e.fontSize * 1.4, probe.offsetHeight);
       });
-      if (e.branchParent && !e.id) {
+      if (e.branchParent && !e.id && !this.branches.index.children.get(parent)?.length) {
         const bounds = this.worldRectOf(parent, true);
         if (bounds)
           y =

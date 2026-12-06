@@ -2051,9 +2051,54 @@ export class BoardCanvas {
       this.refreshConnectorSelection();
     }
   }
-  toggleBranchSelection(): void {
+  createBranchChildSelection(): void {
     const ids = [...new Set(this.selectionIds())];
-    if (ids.length === 1) this.textLayer.toggleBranch(ids[0]);
+    if (ids.length === 1) this.textLayer.createBranchChild(ids[0]!);
+  }
+
+  /** Navigate the hierarchy in visual row order; ordinary objects use spatial neighbours. */
+  navigateSelection(key: string): void {
+    const ids = [...new Set(this.selectionIds())];
+    if (ids.length !== 1) return;
+    const id = ids[0]!, branches = this.textLayer.branches, index = branches.index;
+    const parent = index.parents.get(id);
+    const sortRows = (rows: string[]) => [...rows].sort((a, b) => {
+      const ra = this.textLayer.worldRectOf(a, true), rb = this.textLayer.worldRectOf(b, true);
+      return (ra?.y ?? 0) - (rb?.y ?? 0) || (ra?.x ?? 0) - (rb?.x ?? 0) || a.localeCompare(b);
+    });
+    let next: string | undefined;
+    if (parent || index.enabled.has(id)) {
+      if (key === "ArrowLeft") next = parent;
+      else if (key === "ArrowRight") {
+        const children = sortRows(index.children.get(id) ?? []);
+        if (children.length) {
+          this.objects.get(id)?.set("branchCollapsed", false);
+          next = children[0];
+        }
+      } else {
+        const siblings = sortRows(parent ? index.children.get(parent) ?? [] :
+          [...index.enabled].filter((node) => !index.parents.has(node)));
+        next = siblings[siblings.indexOf(id) + (key === "ArrowUp" ? -1 : 1)];
+      }
+    } else {
+      const current = this.textLayer.worldRectOf(id, true);
+      if (!current) return;
+      const horizontal = key === "ArrowLeft" || key === "ArrowRight";
+      const sign = key === "ArrowLeft" || key === "ArrowUp" ? -1 : 1;
+      let best = Infinity;
+      for (const candidate of this.objects.keys()) {
+        if (candidate === id || !branches.isVisible(candidate)) continue;
+        const r = this.textLayer.worldRectOf(candidate, true);
+        if (!r) continue;
+        const dx = r.x + r.width / 2 - current.x - current.width / 2;
+        const dy = r.y + r.height / 2 - current.y - current.height / 2;
+        const forward = (horizontal ? dx : dy) * sign;
+        const cross = Math.abs(horizontal ? dy : dx);
+        const distance = Math.hypot(dx, dy) + cross;
+        if (forward > 0 && distance < best) { best = distance; next = candidate; }
+      }
+    }
+    if (next) this.selectById(next);
   }
   /** Select every object on the board (⌘A). */
   selectAll(): void {
