@@ -5029,14 +5029,18 @@
     viewerContainer?.addEventListener("scroll", closeTranslationPopover, { passive: true });
     document.addEventListener("pointerdown", (event) => {
       const highlight = event.target instanceof Element ? event.target.closest(".highlightEditor") : null;
-      const savedHighlight = event.target instanceof Element ? event.target.closest(".annotationLayer .highlightAnnotation") : null;
+      const ownedAnnotations = event.target instanceof Element
+        ? event.target.closest(".textLayer [aria-owns]")?.getAttribute("aria-owns")?.split(/\s+/) ?? [] : [];
+      const savedHighlight = (event.target instanceof Element ? event.target.closest(".annotationLayer .highlightAnnotation") : null) ??
+        ownedAnnotations.map(id => document.getElementById(id)).find(element => element?.classList.contains("highlightAnnotation"));
       state.requestedHighlightUid = null;
       closeHighlightEditorMenus();
       if (highlight) {
         highlight.dataset.customToolbar = "true";
         closeEditorConfigPanels();
       }
-      if (savedHighlight && !document.getElementById("editorHighlightButton")?.disabled) {
+      if (savedHighlight && state.app.pdfViewer.annotationEditorMode === window.pdfjsLib.AnnotationEditorType.NONE &&
+        !document.getElementById("editorHighlightButton")?.disabled) {
         state.requestedHighlightUid = savedHighlight.dataset.annotationId;
         closeEditorConfigPanels();
         state.app.eventBus.dispatch("switchannotationeditormode", {
