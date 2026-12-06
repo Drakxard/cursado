@@ -2509,6 +2509,7 @@
   }
 
   function closeHighlightEditorMenus() {
+    state.requestedHighlightUid = null;
     document.querySelectorAll(".highlightEditor[data-custom-toolbar]").forEach(editor => {
       delete editor.dataset.customToolbar;
     });
@@ -4838,7 +4839,7 @@
       handleViewerEscape(event);
       return;
     }
-    if (isEditableTarget(event.target)) return;
+    if (isEditableTarget(event.target) && !event.target.closest?.(".pdfjs-custom-editor-tool-button")) return;
 
     const key = event.key.toLowerCase();
 
@@ -4985,6 +4986,13 @@
     });
     eventBus.on("annotationeditorstateschanged", ({ source } = {}) => {
       if (typeof source?.unselectAll === "function") state.editorUiManager = source;
+      if (state.requestedHighlightUid) {
+        for (const editor of document.querySelectorAll(".highlightEditor")) {
+          if (state.editorUiManager?.getEditor(editor.id)?.uid === state.requestedHighlightUid) {
+            editor.dataset.customToolbar = "true";
+          }
+        }
+      }
       getInscreenAnnotationEntries();
     });
     eventBus.on("annotationeditormodechanged", () => {
@@ -5021,10 +5029,20 @@
     viewerContainer?.addEventListener("scroll", closeTranslationPopover, { passive: true });
     document.addEventListener("pointerdown", (event) => {
       const highlight = event.target instanceof Element ? event.target.closest(".highlightEditor") : null;
+      const savedHighlight = event.target instanceof Element ? event.target.closest(".annotationLayer .highlightAnnotation") : null;
+      state.requestedHighlightUid = null;
       closeHighlightEditorMenus();
       if (highlight) {
         highlight.dataset.customToolbar = "true";
         closeEditorConfigPanels();
+      }
+      if (savedHighlight && !document.getElementById("editorHighlightButton")?.disabled) {
+        state.requestedHighlightUid = savedHighlight.dataset.annotationId;
+        closeEditorConfigPanels();
+        state.app.eventBus.dispatch("switchannotationeditormode", {
+          source: window, mode: window.pdfjsLib.AnnotationEditorType.HIGHLIGHT,
+          editId: state.requestedHighlightUid,
+        });
       }
       if (state.openEditorConfigPanel) {
         const target = event.target;

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { chromium, expect } from '@playwright/test'
 import { pdfFixture } from './helpers/pdf-fixture.mjs'
 
-async function setup(t) {
+async function setup(t, bytes = pdfFixture(1)) {
   const browser = await chromium.launch({ headless: true })
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1366, height: 900 } })
@@ -14,7 +14,7 @@ async function setup(t) {
       <style>body{margin:0}iframe{border:0;width:100vw;height:100vh}</style>
       <iframe src="/pdfjs/web/viewer.html?file=%2Fsample.pdf&amp;boardReader=1&amp;viewerMode=inline"></iframe>
       <script>window.closes=0;addEventListener('message',event=>{if(event.data?.type==='viewerRequestClose')window.closes++})</script>` })
-    if (url.pathname === '/sample.pdf') return route.fulfill({ body: pdfFixture(1), contentType: 'application/pdf' })
+    if (url.pathname === '/sample.pdf') return route.fulfill({ body: Buffer.from(bytes), contentType: 'application/pdf' })
     if (url.pathname.startsWith('/api/')) return route.fulfill({ status: 404, json: {} })
     try {
       return route.fulfill({ body: await readFile(`public${decodeURIComponent(url.pathname)}`), contentType:
@@ -58,6 +58,9 @@ test('Escape leaves the highlight tool selected by its button without closing th
   await page.keyboard.press('Escape')
   await expect.poll(() => mode(pdf)).toBe(0)
   assert.equal(await page.evaluate(() => window.closes), 0)
+  await page.keyboard.press('t')
+  await expect.poll(() => mode(pdf)).toBe(3)
+  await expect(frame.locator('.freeTextEditor')).toHaveCount(0)
 })
 
 test('M highlights quietly; clicking an existing mark opens its menu and holding the tool opens only its settings', async t => {
@@ -102,5 +105,25 @@ test('search fields and modified shortcuts retain their normal keyboard behavior
   await expect.poll(() => mode(pdf)).toBe(0)
   await page.keyboard.press('Escape')
   await expect(frame.locator('#findbar')).toHaveClass(/hidden/)
+  assert.equal(await page.evaluate(() => window.closes), 0)
+})
+
+test('a saved highlight opens its edit menu with one click after reopening the PDF', async t => {
+  const first = await setup(t)
+  await first.page.keyboard.press('m')
+  await expect.poll(() => mode(first.pdf)).toBe(9)
+  const box = await first.frame.locator('.textLayer span').filter({ hasText: 'PAGE 1' }).first().boundingBox()
+  await first.page.mouse.move(box.x + 1, box.y + box.height / 2)
+  await first.page.mouse.down()
+  await first.page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 10 })
+  await first.page.mouse.up()
+  await expect(first.frame.locator('.highlightEditor')).toHaveCount(1)
+  await first.page.keyboard.press('Escape')
+  await expect.poll(() => mode(first.pdf)).toBe(0)
+  const bytes = await first.pdf.evaluate(async () => Array.from(await window.PDFViewerApplication.pdfDocument.saveDocument()))
+  const { page, frame } = await setup(t, bytes)
+  await frame.locator('.highlightAnnotation').first().click()
+  await expect(frame.locator('.highlightEditor .editToolbar')).toBeVisible()
+  await expect(frame.locator('#editorHighlightParamsToolbar')).toBeHidden()
   assert.equal(await page.evaluate(() => window.closes), 0)
 })
