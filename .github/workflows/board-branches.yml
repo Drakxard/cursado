@@ -36,6 +36,10 @@ jobs:
           cache: pnpm
           cache-dependency-path: pizarra-sync/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      - run: npm ci --no-audit --no-fund
+        working-directory: .
+      - run: npm ci --no-audit --no-fund
+        working-directory: pizarraproyecto-main
       - run: pnpm --filter @komuboard/client-web typecheck
       - run: pnpm exec playwright install --with-deps chromium
       - name: Hermanos, hijos, navegacion, arrastre y deshacer
