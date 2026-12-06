@@ -643,6 +643,7 @@
   }
 
   function openEditorConfigPanel(button, panel) {
+    closeHighlightEditorMenus();
     closeEditorConfigPanels(panel);
     panel.dataset.customOpen = "true";
     panel.classList.remove("hidden");
@@ -2493,18 +2494,28 @@
   function deselectEditorTool() {
     const viewer = state.app?.pdfViewer;
     const none = window.pdfjsLib?.AnnotationEditorType.NONE ?? 0;
-    if (viewer?.annotationEditorMode > none) {
+    const hadSelection = Boolean(document.querySelector(".annotationEditorLayer .selectedEditor"));
+    const active = viewer?.annotationEditorMode > none;
+    if (active || hadSelection) state.editorUiManager?.unselectAll();
+    if (active) {
       state.app.eventBus.dispatch("switchannotationeditormode", {
         source: window,
         mode: none,
         isFromKeyboard: true,
       });
     }
+    closeHighlightEditorMenus();
+    return active || hadSelection;
+  }
+
+  function closeHighlightEditorMenus() {
+    document.querySelectorAll(".highlightEditor[data-custom-toolbar]").forEach(editor => {
+      delete editor.dataset.customToolbar;
+    });
   }
 
   function handleViewerEscape(event) {
     if (event?.defaultPrevented) return;
-    deselectEditorTool();
 
     if (state.cutSelectionMode) {
       event?.preventDefault?.();
@@ -2538,6 +2549,26 @@
     if (state.selectionMode) {
       event?.preventDefault?.();
       leaveSelectionMode("Seleccion cancelada.");
+      return;
+    }
+
+    if (state.openEditorConfigPanel) {
+      event?.preventDefault?.();
+      closeEditorConfigPanels();
+      return;
+    }
+    if (deselectEditorTool()) {
+      event?.preventDefault?.();
+      event?.stopImmediatePropagation?.();
+      return;
+    }
+    // PDF.js owns its dialogs, search bar, secondary menu and fullscreen Escape.
+    if (document.fullscreenElement || state.app?.overlayManager?.active ||
+      state.app?.findBar?.opened || state.app?.secondaryToolbar?.isOpen) return;
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed) {
+      selection.removeAllRanges();
+      event?.preventDefault?.();
       return;
     }
 
@@ -4791,9 +4822,7 @@
   }
 
   function handleKeyDown(event) {
-    if (!state.app || event.defaultPrevented || event.repeat) return;
-    // Also commit and leave text editing when Escape comes from its input.
-    if (event.key === "Escape") deselectEditorTool();
+    if (!state.app || event.defaultPrevented || event.repeat || event.isComposing) return;
     if (event.key === "Escape" && state.openEditorConfigPanel) {
       event.preventDefault();
       closeEditorConfigPanels();
@@ -4804,9 +4833,32 @@
       closeTranslationPopover();
       return;
     }
+    if (event.key === "Escape" && !event.ctrlKey && !event.altKey && !event.metaKey &&
+      (!isEditableTarget(event.target) || event.target.closest?.(".freeTextEditor,.pdfjs-custom-editor-tool-button,.highlightEditor,.editToolbar"))) {
+      handleViewerEscape(event);
+      return;
+    }
     if (isEditableTarget(event.target)) return;
 
     const key = event.key.toLowerCase();
+
+    if (!event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && (key === "t" || key === "m")) {
+      const types = window.pdfjsLib?.AnnotationEditorType;
+      const button = document.getElementById(key === "t" ? "editorFreeTextButton" : "editorHighlightButton");
+      if (types && button && !button.disabled && state.app.pdfViewer.annotationEditorMode !== types.DISABLE) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        closeEditorConfigPanels();
+        closeHighlightEditorMenus();
+        state.editorUiManager?.unselectAll();
+        state.app.eventBus.dispatch("switchannotationeditormode", {
+          source: window, mode: key === "t" ? types.FREETEXT : types.HIGHLIGHT,
+          // Arm placement: keyboard activation must not insert text at the viewport centre.
+          isFromKeyboard: false,
+        });
+      }
+      return;
+    }
 
     if (state.query?.boardReader && key === "<" && !event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey) {
       event.preventDefault();
@@ -4931,7 +4983,8 @@
       closeInscreenActionToast();
       saveInscreenReadingPosition(nextPage);
     });
-    eventBus.on("annotationeditorstateschanged", () => {
+    eventBus.on("annotationeditorstateschanged", ({ source } = {}) => {
+      if (typeof source?.unselectAll === "function") state.editorUiManager = source;
       getInscreenAnnotationEntries();
     });
     eventBus.on("annotationeditormodechanged", () => {
@@ -4967,6 +5020,12 @@
     viewerContainer?.addEventListener("keyup", () => window.setTimeout(captureViewerTextSelection, 0));
     viewerContainer?.addEventListener("scroll", closeTranslationPopover, { passive: true });
     document.addEventListener("pointerdown", (event) => {
+      const highlight = event.target instanceof Element ? event.target.closest(".highlightEditor") : null;
+      closeHighlightEditorMenus();
+      if (highlight) {
+        highlight.dataset.customToolbar = "true";
+        closeEditorConfigPanels();
+      }
       if (state.openEditorConfigPanel) {
         const target = event.target;
         if (

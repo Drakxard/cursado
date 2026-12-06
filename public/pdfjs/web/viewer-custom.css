@@ -720,6 +720,11 @@ html.pdfjs-custom-presentation-preparing #viewerContainer {
   display: none !important;
 }
 
+/* A completed highlight stays quiet; its menu opens only on an explicit visit. */
+.highlightEditor:not([data-custom-toolbar="true"]) .editToolbar {
+  display: none !important;
+}
+
 .pdfjs-custom-translate-button {
   background-image: none !important;
   color: var(--toolbar-icon-color, #374151);

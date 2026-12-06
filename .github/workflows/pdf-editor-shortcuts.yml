@@ -1,0 +1,30 @@
+name: PDF.js - Escape, texto y remarcador
+
+on:
+  push:
+    paths: ['public/pdfjs/**', 'tests/pdf-editor-shortcuts.browser.mjs', 'tests/helpers/pdf-fixture.mjs', '.github/workflows/pdf-editor-shortcuts.yml']
+  pull_request:
+    paths: ['public/pdfjs/**', 'tests/pdf-editor-shortcuts.browser.mjs', 'tests/helpers/pdf-fixture.mjs', '.github/workflows/pdf-editor-shortcuts.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pdf-editor-shortcuts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  editor-shortcuts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - name: Atajos y menus sobre PDF.js real
+        run: node --test tests/pdf-editor-shortcuts.browser.mjs tests/pdf-crop.browser.mjs

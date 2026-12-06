@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { readFile } from 'node:fs/promises'
+import { chromium, expect } from '@playwright/test'
+import { pdfFixture } from './helpers/pdf-fixture.mjs'
+
+async function setup(t) {
+  const browser = await chromium.launch({ headless: true })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1366, height: 900 } })
+  await page.route('https://pdf-shortcuts.test/**', async route => {
+    const url = new URL(route.request().url())
+    if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+      <style>body{margin:0}iframe{border:0;width:100vw;height:100vh}</style>
+      <iframe src="/pdfjs/web/viewer.html?file=%2Fsample.pdf&amp;boardReader=1&amp;viewerMode=inline"></iframe>
+      <script>window.closes=0;addEventListener('message',event=>{if(event.data?.type==='viewerRequestClose')window.closes++})</script>` })
+    if (url.pathname === '/sample.pdf') return route.fulfill({ body: pdfFixture(1), contentType: 'application/pdf' })
+    if (url.pathname.startsWith('/api/')) return route.fulfill({ status: 404, json: {} })
+    try {
+      return route.fulfill({ body: await readFile(`public${decodeURIComponent(url.pathname)}`), contentType:
+        /\.(mjs|js)$/.test(url.pathname) ? 'text/javascript' : url.pathname.endsWith('.css') ? 'text/css' : url.pathname.endsWith('.html') ? 'text/html' : 'application/octet-stream' })
+    } catch { return route.fulfill({ status: 404 }) }
+  })
+  await page.goto('https://pdf-shortcuts.test/')
+  const frame = page.frameLocator('iframe')
+  await expect(frame.locator('#editorFreeTextButton')).toHaveClass(/pdfjs-custom-editor-tool-button/)
+  const pdf = page.frames().find(frame => frame.url().includes('viewer.html'))
+  await pdf.waitForFunction(() => window.PDFViewerApplication?.pdfDocument?.numPages === 1 &&
+    window.PDFViewerApplication.pdfViewer.getPageView(0)?.renderingState === 3)
+  await frame.locator('#viewerContainer').click({ position: { x: 10, y: 100 } })
+  return { page, frame, pdf }
+}
+
+const mode = pdf => pdf.evaluate(() => window.PDFViewerApplication.pdfViewer.annotationEditorMode)
+
+test('T arms text placement; Escape commits text and exits the tool before a later Escape returns to the board', async t => {
+  const { page, frame, pdf } = await setup(t)
+  await page.keyboard.press('t')
+  await expect.poll(() => mode(pdf)).toBe(3)
+  await expect(frame.locator('.freeTextEditor')).toHaveCount(0)
+  await frame.locator('.page[data-page-number="1"]').click({ position: { x: 240, y: 240 } })
+  const editor = frame.locator('.freeTextEditor [contenteditable=true]')
+  await expect(editor).toBeFocused()
+  await page.keyboard.type('Texto nuevo con m y t')
+  await expect.poll(() => mode(pdf)).toBe(3)
+  await page.keyboard.press('Escape')
+  await expect.poll(() => mode(pdf)).toBe(0)
+  await expect(frame.locator('.freeTextEditor')).toContainText('Texto nuevo con m y t')
+  assert.equal(await page.evaluate(() => window.closes), 0)
+  await page.keyboard.press('Escape')
+  await expect.poll(() => page.evaluate(() => window.closes)).toBe(1)
+})
+
+test('Escape leaves the highlight tool selected by its button without closing the PDF', async t => {
+  const { page, frame, pdf } = await setup(t)
+  await frame.locator('#editorHighlightButton').click()
+  await expect.poll(() => mode(pdf)).toBe(9)
+  await page.keyboard.press('Escape')
+  await expect.poll(() => mode(pdf)).toBe(0)
+  assert.equal(await page.evaluate(() => window.closes), 0)
+})
+
+test('M highlights quietly; clicking an existing mark opens its menu and holding the tool opens only its settings', async t => {
+  const { page, frame, pdf } = await setup(t)
+  await page.keyboard.press('m')
+  await expect.poll(() => mode(pdf)).toBe(9)
+  await expect(frame.locator('#editorHighlightParamsToolbar')).toBeHidden()
+  const text = frame.locator('.textLayer span').filter({ hasText: 'PAGE 1' }).first()
+  const box = await text.boundingBox()
+  await page.mouse.move(box.x + 1, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 12 })
+  await page.mouse.up()
+  const mark = frame.locator('.highlightEditor').first()
+  await expect(mark).toBeAttached()
+  await expect(mark.locator('.editToolbar')).toBeHidden()
+  await expect(frame.locator('#editorHighlightParamsToolbar')).toBeHidden()
+  await page.keyboard.press('Escape')
+  await expect.poll(() => mode(pdf)).toBe(0)
+  assert.equal(await page.evaluate(() => window.closes), 0)
+  await mark.locator('.internal').click({ force: true })
+  await expect(mark.locator('.editToolbar')).toBeVisible()
+  await expect(frame.locator('#editorHighlightParamsToolbar')).toBeHidden()
+
+  const button = frame.locator('#editorHighlightButton'), tool = await button.boundingBox()
+  await page.mouse.move(tool.x + tool.width / 2, tool.y + tool.height / 2)
+  await page.mouse.down()
+  await expect(frame.locator('#editorHighlightParamsToolbar')).toBeVisible()
+  await page.mouse.up()
+  await expect(mark.locator('.editToolbar')).toBeHidden()
+  await page.keyboard.press('Escape')
+  await expect(frame.locator('#editorHighlightParamsToolbar')).toBeHidden()
+  assert.equal(await page.evaluate(() => window.closes), 0)
+})
+
+test('search fields and modified shortcuts retain their normal keyboard behavior', async t => {
+  const { page, frame, pdf } = await setup(t)
+  await page.keyboard.press('Control+f')
+  const input = frame.locator('#findInput')
+  await expect(input).toBeFocused()
+  await input.fill('mt')
+  await expect.poll(() => mode(pdf)).toBe(0)
+  await page.keyboard.press('Escape')
+  await expect(frame.locator('#findbar')).toHaveClass(/hidden/)
+  assert.equal(await page.evaluate(() => window.closes), 0)
+})
