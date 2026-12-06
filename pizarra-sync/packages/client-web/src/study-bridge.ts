@@ -139,13 +139,18 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
     }
   })
   const openContextPdf = () => {
-    const objects = objectsMap(doc), index = canvas.textLayer.branches.index
-    const selected = canvas.textLayer.selectedIds()
+    const objects = objectsMap(doc), { selected, index } = canvas.studyBranchContext()
     const nodeId = selected.length === 1 && (index.parents.has(selected[0]!) || index.enabled.has(selected[0]!)) ? selected[0] : undefined
     const node = nodeId ? objects.get(nodeId) : undefined
-    const position = node?.get('branchPdfPosition') as { pdfId: string; hash: string } | undefined
+    const savedPosition = node?.get('branchPdfPosition') as { pdfId: string; hash: string } | undefined
+    const position = savedPosition && typeof savedPosition.pdfId === 'string' && typeof savedPosition.hash === 'string' && savedPosition.hash.length <= 512 && /^#?page=[1-9]\d*&zoom=/.test(savedPosition.hash) ? savedPosition : undefined
     const isPdf = (id?: string) => id && (objects.get(id)?.get('study') as StudyAttachment | undefined)?.kind === 'pdf'
     let pdfId = position && isPdf(position.pdfId) ? position.pdfId : undefined
+    let ancestor = nodeId
+    while (ancestor && !pdfId) {
+      if (isPdf(ancestor)) pdfId = ancestor
+      else ancestor = index.parents.get(ancestor)
+    }
     if (nodeId && !pdfId) {
       let root = nodeId
       while (index.parents.has(root)) root = index.parents.get(root)!

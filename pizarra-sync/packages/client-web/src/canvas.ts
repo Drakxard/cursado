@@ -2056,6 +2056,10 @@ export class BoardCanvas {
     if (ids.length === 1) this.textLayer.createBranchChild(ids[0]!);
   }
 
+  studyBranchContext() {
+    return { selected: this.textLayer.selectedIds(), index: this.textLayer.branches.index };
+  }
+
   /** Plain Enter/Tab apply only to a single editable node in an existing tree. */
   createBranchNodeSelection(kind: "sibling" | "child"): boolean {
     const ids = [...new Set(this.selectionIds())];
