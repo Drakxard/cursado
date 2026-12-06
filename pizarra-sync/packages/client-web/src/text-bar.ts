@@ -895,11 +895,14 @@ export class TextBar {
     this.root.style.display = "none";
   }
   /** Place the bar above the editor (flipping below if it'd run off the top of the viewport). */
-  positionOver(rect: DOMRect): void {
-    const barH = this.root.offsetHeight || 44;
-    const barW = this.root.offsetWidth || 360;
-    let top = rect.top - barH - 8;
-    if (top < 8) top = rect.bottom + 8; // flip below if it'd run off the top
+  positionOver(rect: DOMRect, scale = 1): void {
+    this.root.style.transformOrigin = "0 0";
+    this.root.style.transform = `scale(${scale})`;
+    const barH = (this.root.offsetHeight || 44) * scale;
+    const barW = (this.root.offsetWidth || 360) * scale;
+    const gap = 8 * scale;
+    let top = rect.top - barH - gap;
+    if (top < 8) top = rect.bottom + gap; // flip below if it'd run off the top
     // centre the bar over the box, clamped to the viewport
     const centred = rect.left + rect.width / 2 - barW / 2;
     const left = Math.max(8, Math.min(centred, window.innerWidth - barW - 8));

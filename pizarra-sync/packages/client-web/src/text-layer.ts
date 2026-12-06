@@ -1688,6 +1688,7 @@ export class TextLayer {
         this.root.dataset.cameraMotion = 'true';
       }
       this.root.style.transform = `matrix(${scale},0,0,${scale},${x},${y})`;
+      this.positionBar();
       this.previewCamera = { ...camera };
       if (this.cameraTimer !== null) clearTimeout(this.cameraTimer);
       this.cameraTimer = setTimeout(this.settleCameraMotion, 140);
@@ -2578,10 +2579,11 @@ export class TextLayer {
   }
 
   private positionBar(): void {
-    if (this.edit) this.bar.positionOver(this.edit.el.getBoundingClientRect());
+    const scale = this.opts.camera().scale;
+    if (this.edit) this.bar.positionOver(this.edit.el.getBoundingClientRect(), scale);
     else if (this.barSelId) {
       const el = this.els.get(this.barSelId);
-      if (el) this.bar.positionOver(el.getBoundingClientRect());
+      if (el) this.bar.positionOver(el.getBoundingClientRect(), scale);
     }
   }
   private reflectBar(): void {

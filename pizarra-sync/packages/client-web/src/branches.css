@@ -17,7 +17,7 @@
 .branch-edges path {
   fill: none;
   stroke: currentColor;
-  stroke-width: 2.5;
+  stroke-width: calc(2.5px * var(--branch-scale, 1));
   stroke-linecap: round;
   stroke-linejoin: round;
   pointer-events: stroke;
@@ -26,7 +26,7 @@
 .branch-edges path.selected,
 .branch-edges path.candidate {
   stroke: #38bdf8;
-  stroke-width: 4;
+  stroke-width: calc(4px * var(--branch-scale, 1));
 }
 .branch-edges path.branch-edge-hit {
   stroke: transparent;
@@ -48,6 +48,8 @@
   font: 22px/28px system-ui;
   cursor: pointer;
   border-radius: 5px;
+  transform-origin: 0 0;
+  transform: scale(var(--branch-scale, 1));
 }
 .branch-toggle:hover,
 .branch-toggle:focus-visible {
@@ -71,6 +73,8 @@
   border-radius: 8px;
   box-shadow: 0 3px 12px #0002;
   white-space: nowrap;
+  transform-origin: 0 0;
+  transform: scale(var(--branch-scale, 1));
 }
 .branch-bar[hidden],
 .branch-controls[hidden] {

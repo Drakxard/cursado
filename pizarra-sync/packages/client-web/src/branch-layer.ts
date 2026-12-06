@@ -172,6 +172,7 @@ export class BranchLayer {
 
   layout(): void {
     const { scale, x: cx, y: cy } = this.host.camera();
+    this.root.style.setProperty("--branch-scale", String(scale));
     const screen = (x: number, y: number) => `${x * scale + cx} ${y * scale + cy}`;
     const paths: SVGPathElement[] = [],
       buttons: HTMLButtonElement[] = [];
@@ -236,7 +237,7 @@ export class BranchLayer {
         if (this.selectedEdge === id)
           barAt = {
             x: startX * scale + cx,
-            y: Math.min(p.y, ...rows.map((r) => r.y)) * scale + cy - 44,
+            y: (Math.min(p.y, ...rows.map((r) => r.y)) - 44) * scale + cy,
           };
       }
       const button = document.createElement("button");
@@ -248,8 +249,8 @@ export class BranchLayer {
       button.setAttribute("aria-label", open ? "Compactar rama" : "Expandir rama");
       button.setAttribute("aria-expanded", String(open));
       button.title = `${open ? "Compactar" : "Expandir"} rama (Ctrl+Enter)`;
-      button.style.left = `${(p.x + p.width) * scale + cx + 5}px`;
-      button.style.top = `${startY * scale + cy - 14}px`;
+      button.style.left = `${(p.x + p.width + 5) * scale + cx}px`;
+      button.style.top = `${(startY - 14) * scale + cy}px`;
       button.disabled = objectsMap(this.host.doc).get(id)?.get("locked") === true;
       button.addEventListener("pointerdown", (e) => {
         e.preventDefault();

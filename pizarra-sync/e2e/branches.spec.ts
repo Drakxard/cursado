@@ -74,6 +74,69 @@ async function select(page: Page, id = "root") {
 }
 const editor = (page: Page) => page.locator(".komu-text-editor[contenteditable=true]");
 const toggle = (page: Page, id = "root") => page.locator(`[data-branch-toggle="${id}"]`);
+
+test("branch controls, edges and floating bars follow the content zoom", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-zoom"));
+  try {
+    await seed(a.page, [
+      { id: "child", x: 390, y: 160, runs: [{ text: "Tema" }], branchParent: "root" },
+    ]);
+    await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("root").set("branchEnabled", true));
+    const zoom = async (scale: number) => {
+      await a.page.evaluate(async (scale) => {
+        const { stage, viewport } = (window as any).__komuboard.canvas;
+        stage.scale({ x: scale, y: scale });
+        stage.position({ x: 200, y: 200 });
+        viewport.scheduleSync(true);
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      }, scale);
+    };
+    for (const scale of [1, .1, .5, 2, 1]) {
+      await zoom(scale);
+      // Check during the composited gesture and again after the final relayout.
+      for (const settled of [false, true]) {
+        if (settled) await expect(a.page.locator(".text-layer")).not.toHaveAttribute("data-camera-motion");
+        const metrics = await a.page.evaluate(() => {
+          const button = document.querySelector('[data-branch-toggle="root"]')!;
+          const edge = document.querySelector('[data-branch-edge="root"]')!;
+          return { width: button.getBoundingClientRect().width, stroke: parseFloat(getComputedStyle(edge).strokeWidth) };
+        });
+        expect(metrics.width).toBeCloseTo(24 * scale, 1);
+        // During the gesture CSS is still expressed in the base camera's pixels.
+        if (settled) expect(metrics.stroke).toBeCloseTo(2.5 * scale, 2);
+      }
+    }
+    await a.page.locator('[data-branch-edge="root"]').dispatchEvent("pointerdown");
+    const branchBar = a.page.locator(".branch-bar");
+    const barWidth = (await branchBar.boundingBox())!.width;
+    await zoom(.1);
+    await expect(a.page.locator(".text-layer")).not.toHaveAttribute("data-camera-motion");
+    expect((await branchBar.boundingBox())!.width).toBeCloseTo(barWidth * .1, 1);
+    await zoom(1);
+    await expect(a.page.locator(".text-layer")).not.toHaveAttribute("data-camera-motion");
+    await toggle(a.page).click();
+    await expect(toggle(a.page)).toHaveText(">");
+    await toggle(a.page).click();
+    const rootBox = (await a.page.locator('.komu-text[data-id="root"]').boundingBox())!;
+    await a.page.mouse.dblclick(rootBox.x + rootBox.width / 2, rootBox.y + rootBox.height / 2);
+    await expect(editor(a.page)).toBeFocused();
+    const textBar = a.page.locator(".komu-text-bar");
+    await expect(textBar).toBeVisible();
+    const textWidth = (await textBar.boundingBox())!.width;
+    for (const scale of [.1, .5, 2, 1]) {
+      await zoom(scale);
+      expect((await textBar.boundingBox())!.width).toBeCloseTo(textWidth * scale, 1);
+      const box = await textBar.boundingBox();
+      const editBox = await editor(a.page).boundingBox();
+      const centered = editBox!.x + editBox!.width / 2 - box!.width / 2;
+      const expectedLeft = Math.max(8, Math.min(centered, a.page.viewportSize()!.width - box!.width - 8));
+      expect(box!.x).toBeCloseTo(expectedLeft, 0);
+    }
+  } finally {
+    await a.close();
+  }
+});
+
 async function children(page: Page, parent = "root"): Promise<any[]> {
   return page.evaluate(
     (parent) =>
