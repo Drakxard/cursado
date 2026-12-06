@@ -3189,8 +3189,8 @@ export class TextLayer {
     const single = this.selected.size === 1 ? [...this.selected][0] : undefined;
     const moving = single ? this.worldRectOf(single) : null;
     if (this.branchMoveIds.size) {
-      this.branches.dragOver(world, this.branchMoveIds);
       this.branches.updateDragConnections(this.selected, this.branchMoveIds);
+      this.branches.dragOver(world, this.branchMoveIds, moving ?? undefined, single);
     }
     this.branches.preview(moving ?? undefined,single);
     // Stream the live drag to peers (throttled) — ephemeral, the doc commits on release.

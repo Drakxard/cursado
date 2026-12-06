@@ -49,6 +49,19 @@ export class BranchLayer {
   private dragHover: string | undefined;
   private dragTimer: ReturnType<typeof setTimeout> | undefined;
   private dropTarget: string | undefined;
+  private dragActive = false;
+
+  private acceptsChildren(id: string, exclude: Set<string>): boolean {
+    const map = objectsMap(this.host.doc).get(id);
+    if (!map || exclude.has(id) || !this.isVisible(id) || map.get("locked") === true ||
+      map.get("type") === "connector") return false;
+    // An empty text editor must not become an invisible association target.
+    if (map.get("type") === "text" && !map.get("shape") && !map.get("bg")) {
+      const runs = map.get("runs") as { text?: string }[] | undefined;
+      if (!runs?.some(run => run.text?.trim())) return false;
+    }
+    return true;
+  }
 
   private clearHover(): void {
     clearTimeout(this.hoverTimer);
@@ -68,34 +81,47 @@ export class BranchLayer {
   }
 
   /** Pointer capture keeps DOM enter events on the canvas during a drag; hit-test controls in world space. */
-  dragOver(point: { x: number; y: number }, moving: Set<string>): void {
+  dragOver(point: { x: number; y: number }, moving: Set<string>, rect?: BranchRect, id?: string): void {
     this.clearHover();
-    const pad = 4 / Math.max(.01, this.host.camera().scale);
+    this.dragActive = true;
+    const scale = Math.max(.01, this.host.camera().scale), pad = 8 / scale;
     let target: string | undefined;
-    for (const id of this.index.enabled) {
-      if (!this.index.children.get(id)?.length) continue;
-      if (moving.has(id) || !this.isVisible(id) || objectsMap(this.host.doc).get(id)?.get("locked") === true) continue;
-      const r = this.host.bounds(id);
+    let best = Infinity;
+    // Direct intent wins over proximity: both populated branches and leaf nodes accept a drop.
+    for (const node of [...objectsMap(this.host.doc).keys()].sort()) {
+      if (!this.acceptsChildren(node, moving)) continue;
+      const r = this.host.bounds(node);
       if (!r) continue;
-      const x = r.x + r.width + 5, y = r.y + r.height / 2 - 14;
-      if (point.x >= x - pad && point.x <= x + 24 + pad && point.y >= y - pad && point.y <= y + 28 + pad)
-        target = id;
+      const right = r.x + r.width, cy = r.y + r.height / 2;
+      const body = point.x >= r.x && point.x <= right && point.y >= r.y && point.y <= r.y + r.height;
+      const port = Math.abs(point.x - (right + 17)) <= 12 + pad && Math.abs(point.y - cy) <= 14 + pad;
+      const score = Math.hypot(point.x - right - 17, point.y - cy);
+      if ((body || port) && score < best) { target = node; best = score; }
     }
     if (target !== this.dragHover) {
       clearTimeout(this.dragTimer);
       this.dragHover = target;
       if (target) {
-        this.dropTarget = target;
         const id = target;
         this.dragTimer = setTimeout(() => {
           this.dragTimer = undefined;
-          if (this.dragHover === id && this.host.isDragging() && !moving.has(id) && this.isVisible(id))
+          if (this.dragHover === id && this.host.isDragging() && this.acceptsChildren(id, moving) && this.index.children.get(id)?.length)
             this.host.expand(id);
         }, 450);
       }
     }
-    if (!target && this.dropTarget && this.distance(this.dropTarget, point, moving) > 200)
-      this.dropTarget = undefined;
+    if (!target && rect) {
+      best = 48 / scale;
+      const parent = id ? this.index.parents.get(id) : undefined;
+      for (const node of [...this.index.enabled].sort()) {
+        if (!this.acceptsChildren(node, moving) || this.index.collapsed.has(node) || this.folded.has(node)) continue;
+        if (parent && (this.detached.has(id!) ? node === parent : node !== parent)) continue;
+        const d = this.distance(node, rect, moving);
+        if (d < best) { target = node; best = d; }
+      }
+    }
+    // Never retain a target after leaving its actual hit area.
+    this.dropTarget = target;
   }
 
   endDrag(): void {
@@ -105,6 +131,7 @@ export class BranchLayer {
     this.hoverId = this.dragHover;
     this.dragHover = undefined;
     this.dropTarget = undefined;
+    this.dragActive = false;
     this.detached.clear();
   }
 
@@ -180,7 +207,7 @@ export class BranchLayer {
   /** Distance to the sibling column, excluding the entire moving subtree. */
   private distance(parent: string, point: { x: number; y: number }, exclude: Set<string>): number {
     const rows = (this.index.children.get(parent) ?? [])
-      .filter((id) => !exclude.has(id))
+      .filter((id) => !exclude.has(id) && !this.detached.has(id) && this.isVisible(id))
       .flatMap((id) => {
         const r = this.host.bounds(id);
         return r ? [r] : [];
@@ -188,7 +215,7 @@ export class BranchLayer {
     const p = this.host.bounds(parent);
     if (!p) return Infinity;
     const x = rows.length
-      ? rows.map((r) => r.x).sort((a, b) => a - b)[Math.floor(rows.length / 2)]!
+      ? Math.min(...rows.map((r) => r.x))
       : p.x + p.width + 170;
     const top = rows.length ? Math.min(...rows.map((r) => r.y)) : p.y;
     const bottom = rows.length
@@ -211,7 +238,7 @@ export class BranchLayer {
         !this.isVisible(parent) ||
         this.index.collapsed.has(parent) ||
         this.folded.has(parent) ||
-        objectsMap(this.host.doc).get(parent)?.get("locked") === true
+        !this.acceptsChildren(parent, exclude)
       )
         continue;
       const d = this.distance(parent, point, exclude);
@@ -224,7 +251,7 @@ export class BranchLayer {
   }
 
   preview(point?: { x: number; y: number }, id?: string): void {
-    this.candidate = this.dropTarget ?? (point && (!id || !this.detached.has(id)) ? this.nearby(point, id) : undefined);
+    this.candidate = this.dragActive ? this.dropTarget : (point ? this.nearby(point, id) : undefined);
     this.layout();
   }
 
@@ -248,13 +275,13 @@ export class BranchLayer {
     const r = this.host.bounds(id);
     if (!r) return;
     const parent = this.index.parents.get(id);
-    // Attached rows keep their hierarchy when adjusting an edge horizontally.
-    // Reparenting them requires an explicit destination hovered during the drag.
-    const target = this.dropTarget ?? (parent ? undefined : this.nearby(r, id));
+    // Commit precisely the destination shown during the last drag update.
+    const exclude = this.index.descendants(id); exclude.add(id);
+    const target = this.dropTarget && this.acceptsChildren(this.dropTarget, exclude) ? this.dropTarget : undefined;
     if (target && target !== parent) {
       if (setBranchParent(this.host.doc, id, target)) objectsMap(this.host.doc).get(target)?.set("branchCollapsed", false);
     }
-    else if (parent && this.detached.has(id)) setBranchParent(this.host.doc, id);
+    else if (!target && parent && this.detached.has(id)) setBranchParent(this.host.doc, id);
     this.candidate = undefined;
   }
 

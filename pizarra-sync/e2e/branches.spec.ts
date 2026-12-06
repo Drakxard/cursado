@@ -75,6 +75,86 @@ async function select(page: Page, id = "root") {
 const editor = (page: Page) => page.locator(".komu-text-editor[contenteditable=true]");
 const toggle = (page: Page, id = "root") => page.locator(`[data-branch-toggle="${id}"]`);
 
+for (const state of ["open", "collapsed", "leaf"] as const) {
+  test(`association targets ${state} nodes consistently at different zoom levels`, async ({ browser }) => {
+    for (const scale of [.6, 1.4]) {
+      const a = await connectPeer(browser, uniqueRoom(`branch-associate-${state}`), { viewport: { width: 2200, height: 1300 } });
+      try {
+        await seed(a.page, [
+          { id: "target", x: 390, y: 180, runs: [{ text: "Destino" }], branchParent: "root",
+            ...(state === "collapsed" ? { branchCollapsed: true } : {}) },
+          ...(state === "leaf" ? [] : [
+            { id: "existing", x: 700, y: 180, runs: [{ text: "Hijo existente" }], branchParent: "target" },
+          ]),
+          { id: "moving", x: 100, y: 500, runs: [{ text: "Elemento para asociar" }] },
+        ]);
+        await a.page.evaluate(scale => {
+          const { stage, viewport } = (window as any).__komuboard.canvas;
+          stage.scale({ x: scale, y: scale }); stage.position({ x: 100, y: 100 }); viewport.scheduleSync(true);
+        }, scale);
+        await expect(a.page.locator(".text-layer")).not.toHaveAttribute("data-camera-motion");
+        const source = (await a.page.locator('.komu-text[data-id="moving"]').boundingBox())!;
+        const target = a.page.locator('.komu-text[data-id="target"]');
+        const box = (await target.boundingBox())!;
+        await a.page.mouse.move(source.x + 10 * scale, source.y + source.height / 2);
+        await a.page.mouse.down();
+        await a.page.mouse.move(box.x + box.width + 17 * scale, box.y + box.height / 2, { steps: 12 });
+        await expect(target).toHaveClass(/branch-association-candidate/);
+        await a.page.mouse.up();
+        expect((await objJSON(a.page, "moving"))?.branchParent).toBe("target");
+        if (state !== "leaf") expect((await objJSON(a.page, "existing"))?.branchParent).toBe("target");
+        await a.page.keyboard.press("Control+z");
+        expect((await objJSON(a.page, "moving"))?.branchParent).toBeUndefined();
+      } finally { await a.close(); }
+    }
+  });
+}
+
+test("leaving a destination clears its highlight and never commits a stale association", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-stale-drop"), { viewport: { width: 2200, height: 1300 } });
+  try {
+    await seed(a.page, [
+      { id: "target", x: 700, y: 180, runs: [{ text: "Destino" }], branchParent: "root" },
+      { id: "moving", x: 100, y: 500, runs: [{ text: "Suelto" }] },
+    ]);
+    const source = (await a.page.locator('.komu-text[data-id="moving"]').boundingBox())!;
+    const target = a.page.locator('.komu-text[data-id="target"]'), box = (await target.boundingBox())!;
+    await a.page.mouse.move(source.x + 10, source.y + source.height / 2); await a.page.mouse.down();
+    const end = { x: box.x + box.width + 17, y: box.y + box.height / 2 };
+    await a.page.mouse.move(end.x, end.y, { steps: 12 });
+    await expect(target).toHaveClass(/branch-association-candidate/);
+    await a.page.mouse.move(end.x + 110, end.y + 110, { steps: 8 });
+    await expect(a.page.locator(".branch-association-candidate")).toHaveCount(0);
+    await a.page.mouse.up();
+    expect((await objJSON(a.page, "moving"))?.branchParent).toBeUndefined();
+  } finally { await a.close(); }
+});
+
+test("blank, locked and descendant nodes cannot capture an association", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-invalid-drop"), { viewport: { width: 2400, height: 1400 } });
+  try {
+    await seed(a.page, [
+      { id: "blank", x: 700, y: 200, width: 100, height: 40, runs: [{ text: "  " }], branchEnabled: true },
+      { id: "locked", x: 700, y: 400, runs: [{ text: "Bloqueado" }], locked: true, branchEnabled: true },
+      { id: "moving", x: 100, y: 600, runs: [{ text: "Rama" }] },
+      { id: "descendant", x: 390, y: 600, runs: [{ text: "Descendiente" }], branchParent: "moving" },
+    ]);
+    await a.page.evaluate(() => {
+      const { textLayer } = (window as any).__komuboard.canvas;
+      const branches = textLayer.branches;
+      for (const id of ["blank", "locked", "descendant"]) {
+        const r = textLayer.worldRectOf(id, true);
+        const moving = new Set(["moving", ...branches.index.descendants("moving")]);
+        branches.dragOver({ x: r.x + r.width + 17, y: r.y + r.height / 2 }, moving);
+        branches.preview();
+        if (document.querySelector(".branch-association-candidate")) throw new Error(`Invalid target: ${id}`);
+        branches.endDrag();
+      }
+    });
+    expect((await objJSON(a.page, "moving"))?.branchParent).toBeUndefined();
+  } finally { await a.close(); }
+});
+
 test("Enter creates a sibling and Tab creates a child of the selected tree node", async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-enter-tab"));
   try {
