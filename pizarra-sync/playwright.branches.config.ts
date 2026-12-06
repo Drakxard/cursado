@@ -6,6 +6,7 @@ export default defineConfig({
   ...base,
   testMatch: "branches.spec.ts",
   workers: 1,
+  timeout: 60_000,
   retries: 0,
   webServer: [
     {

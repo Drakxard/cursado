@@ -90,6 +90,7 @@ export class BranchLayer {
     // Direct intent wins over proximity: both populated branches and leaf nodes accept a drop.
     for (const node of [...objectsMap(this.host.doc).keys()].sort()) {
       if (!this.acceptsChildren(node, moving)) continue;
+      if (id && this.detached.has(id) && this.index.parents.get(id) === node) continue;
       const r = this.host.bounds(node);
       if (!r) continue;
       const right = r.x + r.width, cy = r.y + r.height / 2;
