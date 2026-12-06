@@ -201,6 +201,101 @@ test("images 1–4: immediate editor, independent rich rows, edge selector and r
   await a.close();
 });
 
+test("paste ignores source layout and periods create independent branch rows", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-paste"), { clipboard: true });
+  try {
+    await seed(a.page);
+    await select(a.page);
+    await a.page.keyboard.press("Control+Enter");
+    await a.page.evaluate(async () => {
+      (window as any).__komuboard.canvas.viewport.zoomTo(.71);
+      await navigator.clipboard.write([new ClipboardItem({
+        "text/html": new Blob(['<div style="width:14px;white-space:normal;font-size:80px"><b>Predicción y pronóstico.</b> <span>Representaciones gráficas.</span><p>Probabilidad 0.25 y example.org.</p><ol start="3"><li>Primer tema. Segundo tema.</li></ol></div>'], { type: "text/html" }),
+        "text/plain": new Blob(["Predicción y pronóstico. Representaciones gráficas.\nProbabilidad 0.25 y example.org.\n3. Primer tema. Segundo tema."], { type: "text/plain" }),
+      })]);
+    });
+    await editor(a.page).press("Control+v");
+    await expect(editor(a.page)).toContainText("Segundo tema.");
+    const geometry = await editor(a.page).evaluate((el) => ({
+      width: el.getBoundingClientRect().width,
+      height: el.getBoundingClientRect().height,
+      importedWidths: [...el.querySelectorAll<HTMLElement>("*")].some((child) => !!child.style.width),
+    }));
+    expect(geometry.importedWidths).toBe(false);
+    expect(geometry.width).toBeGreaterThan(150);
+    expect(geometry.height).toBeLessThan(200);
+    await editor(a.page).press("Control+Enter");
+    const rows = await children(a.page);
+    expect(rows.map((row) => row.runs.map((r: any) => r.text).join(""))).toEqual([
+      "Predicción y pronóstico.", "Representaciones gráficas.", "Probabilidad 0.25 y example.org.",
+      "3. Primer tema.", "Segundo tema.",
+    ]);
+    expect(rows[0].runs.some((run: any) => run.bold)).toBe(true);
+    for (let i = 1; i < rows.length; i++) expect(rows[i].y).toBeGreaterThan(rows[i - 1].y);
+    await a.page.keyboard.press("Control+z");
+    expect(await children(a.page)).toHaveLength(0);
+    await toggle(a.page).click();
+    await a.page.evaluate(() => navigator.clipboard.writeText("Aislamiento. Eliminación. Valor 3.14."));
+    await editor(a.page).press("Control+v");
+    await editor(a.page).press("Control+Enter");
+    expect((await children(a.page)).map((row) => row.runs.map((r: any) => r.text).join(""))).toEqual([
+      "Aislamiento.", "Eliminación.", "Valor 3.14.",
+    ]);
+  } finally {
+    await a.close();
+  }
+});
+
+test("existing branches compact and stay centered as subtrees fold, grow and lose rows", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-pack"));
+  try {
+    await seed(a.page, [
+      { id: "first", x: 390, y: 100, runs: [{ text: "Primero" }], branchParent: "root" },
+      { id: "middle", x: 390, y: 600, runs: [{ text: "Segundo" }], branchParent: "root" },
+      { id: "last", x: 390, y: 1600, runs: [{ text: "Tercero\nOtra línea" }], branchParent: "root" },
+      { id: "detail1", x: 650, y: 600, runs: [{ text: "Detalle 1" }], branchParent: "middle" },
+      { id: "detail2", x: 650, y: 1100, runs: [{ text: "Detalle 2" }], branchParent: "middle" },
+    ]);
+    const metrics = () => a.page.evaluate(() => {
+      const root = document.querySelector('.komu-text[data-id="root"]')!.getBoundingClientRect();
+      const rows = [...document.querySelectorAll<HTMLElement>('.komu-text[data-id]')]
+        .filter((el) => el.dataset.id !== "root")
+        .map((el) => ({ id: el.dataset.id, ...{ top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom } }));
+      const top = Math.min(...rows.map((r) => r.top)), bottom = Math.max(...rows.map((r) => r.bottom));
+      return { centerError: Math.abs((top + bottom - root.top - root.bottom) / 2), height: bottom - top, rows };
+    });
+    let packed = await metrics();
+    expect(packed.centerError).toBeLessThan(4);
+    expect(packed.height).toBeLessThan(250);
+    expect((await objJSON(a.page, "root"))?.y).toBe(160);
+    const first = packed.rows.find((r) => r.id === "first")!, last = packed.rows.find((r) => r.id === "last")!;
+    const details = packed.rows.filter((r) => r.id?.startsWith("detail"));
+    expect(first.bottom).toBeLessThan(Math.min(...details.map((r) => r.top)));
+    expect(Math.max(...details.map((r) => r.bottom))).toBeLessThan(last.top);
+    await toggle(a.page, "middle").click();
+    await expect(a.page.locator('.komu-text[data-id="detail1"]')).toHaveCount(0);
+    const folded = await metrics();
+    expect(folded.centerError).toBeLessThan(4);
+    expect(folded.height).toBeLessThan(packed.height);
+    await toggle(a.page, "middle").click();
+    await expect(a.page.locator('.komu-text[data-id="detail1"]')).toBeVisible();
+    expect((await metrics()).height).toBeCloseTo(packed.height, 0);
+    await a.page.evaluate(() => {
+      const objects = (window as any).__komuboard.doc.getMap("objects");
+      objects.get("last").set("runs", [{ text: "Una\nDos\nTres\nCuatro" }]);
+    });
+    packed = await metrics();
+    expect(packed.centerError).toBeLessThan(4);
+    expect(packed.height).toBeGreaterThan(folded.height);
+    await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").delete("first"));
+    expect((await metrics()).centerError).toBeLessThan(4);
+    const beforeZoom = (await children(a.page)).map((r) => r.y);
+    await a.page.evaluate(() => (window as any).__komuboard.canvas.viewport.zoomTo(.25));
+    await expect(a.page.locator(".text-layer")).not.toHaveAttribute("data-camera-motion");
+    expect((await children(a.page)).map((r) => r.y)).toEqual(beforeZoom);
+  } finally { await a.close(); }
+});
+
 test("HTML lists keep numbering, marks and links; empty draft and undo never leave phantom rows", async ({
   browser,
 }) => {

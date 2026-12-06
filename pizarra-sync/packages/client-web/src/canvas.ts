@@ -49,7 +49,7 @@ import {
 } from "@komuboard/shared";
 import { toCanvas, toSvg } from "html-to-image";
 import { ViewportController } from "./viewport";
-import { CONNECTOR_DOT_GAP, TextLayer } from "./text-layer";
+import { BRANCH_LAYOUT_ORIGIN, CONNECTOR_DOT_GAP, TextLayer } from "./text-layer";
 import { ConnectorBar } from "./connector-bar";
 import { ROTATE_CURSORS, type RotateCorner } from "./cursors";
 import { safePhotoUrl } from "./util";
@@ -410,6 +410,13 @@ export class BoardCanvas {
     // pops one stroke/move/delete at a time instead of merging rapid edits.
     this.undoManager = new Y.UndoManager([this.objects, orderArray(opts.doc)], {
       captureTimeout: 0,
+      trackedOrigins: new Set([null, BRANCH_LAYOUT_ORIGIN]),
+      captureTransaction: (transaction) => {
+        // A reflow follows its triggering edit during Yjs observer cleanup.
+        // Merge only that geometry into the edit; normal actions remain separate.
+        this.undoManager.captureTimeout = transaction.origin === BRANCH_LAYOUT_ORIGIN ? Infinity : 0;
+        return true;
+      },
     });
     this.stage = new Konva.Stage({
       container: opts.container as HTMLDivElement,

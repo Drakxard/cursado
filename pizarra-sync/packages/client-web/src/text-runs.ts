@@ -105,6 +105,44 @@ export function splitRunLines(runs: TextRun[]): TextRun[][] {
   return lines.filter((line) => runsToText(line).trim());
 }
 
+/** Sentence-ending periods become branch rows; decimals, URLs and list numbers stay intact. */
+export function splitBranchRunLines(runs: TextRun[]): TextRun[][] {
+  const text = runsToText(runs);
+  const separators = new Map<number, number>();
+  for (const match of text.matchAll(/\.[ \t]+(?=\S)/g)) {
+    const at = match.index!;
+    const before = text.slice(0, at);
+    if (/(?:^|\n)\s*\d+$/.test(before)) continue;
+    if (/\b(?:sr|sra|srta|dr|dra|prof|ing|lic|ud|uds|etc|ej|aprox)$/i.test(before)) continue;
+    separators.set(at + 1, match[0].length - 1);
+  }
+  let offset = 0, skipUntil = 0;
+  const normalized: TextRun[] = [];
+  for (const run of runs) {
+    let value = "";
+    for (const char of run.text) {
+      const spaces = separators.get(offset);
+      if (spaces != null) {
+        value += "\n";
+        skipUntil = offset + spaces;
+      }
+      if (offset >= skipUntil) value += char;
+      offset += char.length;
+    }
+    if (value) normalized.push({ ...run, text: value });
+  }
+  return splitRunLines(normalized);
+}
+
+/** Import only supported text formatting, never the source page's widths, layout or active DOM. */
+export function clipboardToRuns(html: string, text: string): TextRun[] {
+  if (!html) return [{ text: text.replace(/\r\n?/g, "\n") }];
+  const parsed = new DOMParser().parseFromString(html, "text/html");
+  parsed.querySelectorAll("script,style,iframe,object,embed,noscript,template").forEach((el) => el.remove());
+  const runs = elementToRuns(parsed.body);
+  return runsToText(runs).trim() ? runs : [{ text: text.replace(/\r\n?/g, "\n") }];
+}
+
 const BULLET = "• ";
 /** True when every non-empty line of the runs begins with a bullet marker. */
 export function runsAreBulleted(runs: TextRun[]): boolean {

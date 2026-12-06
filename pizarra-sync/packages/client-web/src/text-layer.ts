@@ -65,11 +65,12 @@ import {
 import {
   type BoolMark,
   colorToHex,
+  clipboardToRuns,
   elementToRuns,
   runsAreBulleted,
   runsToHtml,
   runsToText,
-  splitRunLines,
+  splitBranchRunLines,
   safeColor,
   safeHref,
   setMarkAllRuns,
@@ -82,6 +83,9 @@ import { cachedEmojiSticker, emojiStickerUrl } from "./emoji-sticker";
 import { imageSrcUrl } from "./uploads";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
+
+/** Automatic geometry belongs to the local edit's undo step. */
+export const BRANCH_LAYOUT_ORIGIN = Symbol("branch-layout-edit");
 
 /** How far outside a shape's edge its connector attach dots float, in screen px. The dot is what the
  *  user aims at, so the canvas's snap test measures from here too (see snapConnectorEnd). */
@@ -329,7 +333,7 @@ export class TextLayer {
   private readonly sizes = new Map<string, { w: number; h: number }>();
   private edit: EditSession | null = null;
   private readonly objects: Y.Map<Y.Map<unknown>>;
-  private readonly observer: (events: Y.YEvent<Y.Map<unknown>>[]) => void;
+  private readonly observer: (events: Y.YEvent<Y.Map<unknown>>[], transaction: Y.Transaction) => void;
   private readonly orderObserver: () => void;
   /** id → materialized object. readObject() walks every Y.Map field and allocates — far too hot to
    *  run per object per frame (recull + camera sync walk the whole board). Entries are invalidated
@@ -514,9 +518,11 @@ export class TextLayer {
     window.addEventListener('pointermove', this.onLinkMove, true);
     window.addEventListener('pointerup', this.onLinkUp, true);
     window.addEventListener('pointercancel', this.onLinkUp, true);
-    this.observer = (events): void => {
+    this.observer = (events, transaction): void => {
       this.invalidate(events);
-      this.render();
+      const tracked = this.branchLayoutTracked;
+      this.branchLayoutTracked = transaction.local && transaction.origin === null;
+      try { this.render(); } finally { this.branchLayoutTracked = tracked; }
     };
     this.objects.observeDeep(this.observer);
     // Z-order lives in the `order` array, which can change WITHOUT touching the objects map (a
@@ -569,6 +575,88 @@ export class TextLayer {
     return obj;
   }
 
+  private arrangingBranches = false;
+  private branchLayoutTracked = false;
+  private readonly branchLayoutOrigin = Symbol("branch-layout");
+  private readonly branchHeights = new Map<string, { object: BoardObject; height: number }>();
+
+  /** Pack visible subtrees around their parent, keeping each root and horizontal placement fixed. */
+  private arrangeBranches(): void {
+    const index = this.branches.index;
+    if (this.arrangingBranches || !index.parents.size || this.edit || this.moveState || this.resizing ||
+      this.rotating || this.groupResize || this.groupRotate || this.groupPreview) return;
+    const probe = document.createElement("div");
+    probe.className = "komu-text";
+    probe.style.visibility = "hidden";
+    this.root.append(probe);
+    const heights = new Map<string, number>(), spans = new Map<string, number>();
+    const gap = 16;
+    const children = (id: string): string[] => index.collapsed.has(id) ? [] :
+      [...(index.children.get(id) ?? [])].sort((a, b) => {
+        const ay = this.objects.get(a)?.get("y") as number || 0;
+        const by = this.objects.get(b)?.get("y") as number || 0;
+        return ay - by || a.localeCompare(b);
+      });
+    const measure = (id: string): number => {
+      const obj = this.readObj(id);
+      if (!obj) return 0;
+      const cached = this.branchHeights.get(id);
+      let height = cached?.object === obj ? cached.height : undefined;
+      if (height == null) {
+        if (obj.type === "text" && !obj.shape && !obj.bg && !obj.study) {
+          // Measure in world units, independently of camera zoom and viewport culling.
+          Object.assign(probe.style, { fontSize: `${obj.fontSize}px`, fontFamily: obj.fontFamily,
+            width: obj.width == null ? "max-content" : `${obj.width}px`,
+            whiteSpace: obj.width == null ? "pre" : "pre-wrap" });
+          probe.innerHTML = runsToHtml(obj.runs);
+          height = Math.max(obj.fontSize * 1.4, probe.offsetHeight);
+        } else height = this.worldRectOf(id)?.height ?? 32;
+        this.branchHeights.set(id, { object: obj, height });
+      }
+      heights.set(id, height);
+      const rows = children(id);
+      const span = Math.max(height, rows.reduce((sum, child) => sum + measure(child), 0) +
+        Math.max(0, rows.length - 1) * gap);
+      spans.set(id, span);
+      return span;
+    };
+    const moves = new Map<string, number>();
+    const place = (id: string, center: number): void => {
+      const rows = children(id);
+      const total = rows.reduce((sum, child) => sum + spans.get(child)!, 0) + Math.max(0, rows.length - 1) * gap;
+      let top = center - total / 2;
+      for (const child of rows) {
+        const childCenter = top + spans.get(child)! / 2;
+        const y = this.objects.get(child)?.get("y") as number;
+        const delta = childCenter - heights.get(child)! / 2 - y;
+        if (Math.abs(delta) > .01) {
+          moves.set(child, delta);
+          // Folded descendants travel with their row, then repack when expanded.
+          if (index.collapsed.has(child)) for (const hidden of index.descendants(child)) moves.set(hidden, delta);
+        }
+        place(child, childCenter);
+        top += spans.get(child)! + gap;
+      }
+    };
+    try {
+      for (const id of index.enabled) {
+        if (index.parents.has(id)) continue;
+        const tree = [id, ...index.descendants(id)];
+        if (tree.some((node) => this.objects.get(node)?.get("locked") === true)) continue;
+        measure(id);
+        place(id, (this.objects.get(id)?.get("y") as number) + heights.get(id)! / 2);
+      }
+    } finally { probe.remove(); }
+    for (const id of this.branchHeights.keys()) if (!this.objects.has(id)) this.branchHeights.delete(id);
+    if (!moves.size) return;
+    this.arrangingBranches = true;
+    try {
+      this.opts.doc.transact(() => {
+        for (const [id, dy] of moves) translateObjects(this.opts.doc, [id], 0, dy);
+      }, this.branchLayoutTracked ? BRANCH_LAYOUT_ORIGIN : this.branchLayoutOrigin);
+    } finally { this.arrangingBranches = false; }
+  }
+
   /** Reconcile display elements with the doc's text objects (z-ordered), then lay them out. */
   private render(): void {
     // Document observers may fire many times while a peer edits or files load.
@@ -580,6 +668,7 @@ export class TextLayer {
     }
     this.finishCameraMotion();
     this.branches.sync();
+    this.arrangeBranches();
     if (
       (this.edit?.id && !this.branches.isVisible(this.edit.id)) ||
       (this.edit?.branchParent && !this.branches.isVisible(this.edit.branchParent))
@@ -1476,7 +1565,7 @@ export class TextLayer {
       el.style.width = `${width * cam.scale}px`;
       el.style.whiteSpace = "pre-wrap";
     } else {
-      el.style.width = "";
+      el.style.width = "max-content";
       el.style.whiteSpace = "pre";
     }
     // Height as a *minimum* that grows to fit text (so extra lines never overflow the box):
@@ -1936,7 +2025,7 @@ export class TextLayer {
   }
 
   private commitBranchRows(e: EditSession, runs: TextRun[], parent: string): void {
-    const lines = splitRunLines(runs);
+    const lines = splitBranchRunLines(runs);
     let y = e.y;
     const probe = document.createElement("div");
     probe.className = "komu-text";
@@ -2302,6 +2391,20 @@ export class TextLayer {
     );
 
     el.addEventListener("pointerdown", (e) => e.stopPropagation()); // don't reach Konva (marquee/draw)
+    editable.addEventListener("paste", (event) => {
+      const data = event.clipboardData;
+      if (!data || (!data.types.includes("text/html") && !data.types.includes("text/plain"))) return;
+      event.preventDefault();
+      const runs = clipboardToRuns(data.getData("text/html"), data.getData("text/plain"));
+      const isBranch = session.branchParent || (session.id && this.branches.index.parents.has(session.id));
+      const rows = isBranch ? splitBranchRunLines(runs) : [runs];
+      const html = rows.map(runsToHtml).join("<br>");
+      document.execCommand("insertHTML", false, html);
+      this.scheduleEditBroadcast();
+      this.updateBranchDraft();
+      this.branches.layout();
+      this.positionBar();
+    });
     editable.addEventListener("input", () => {
       this.scheduleEditBroadcast(); this.updateBranchDraft();
       if (!this.edit?.branchParent && !session.shape && !session.bg) this.branches.preview(session, session.id ?? undefined);
