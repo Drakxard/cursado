@@ -25,6 +25,8 @@ export interface BranchNode {
   branchCollapsed?: boolean;
   branchParent?: string;
   branchMode?: "block" | "implication";
+  /** Horizontal clearance added by layout, separate from the user's placement. */
+  branchAutoShift?: number;
 }
 
 export interface StrokeObject extends BranchNode {
@@ -896,6 +898,8 @@ export function readObject(m: Y.Map<unknown>): BoardObject | null {
   if (m.get("locked") === true) obj.locked = true;
   if (m.get("branchEnabled") === true) obj.branchEnabled = true;
   if (m.get("branchCollapsed") === true) obj.branchCollapsed = true;
+  const autoShift = m.get("branchAutoShift");
+  if (typeof autoShift === "number" && Number.isFinite(autoShift)) obj.branchAutoShift = autoShift;
   const parent = m.get("branchParent"), mode = m.get("branchMode");
   if (typeof parent === "string" && parent && parent !== m.get("id")) obj.branchParent = parent;
   if (mode === "block" || mode === "implication") obj.branchMode = mode;
@@ -907,6 +911,7 @@ function writeBranchFields(m: Y.Map<unknown>, obj: BranchNode): void {
   if (obj.branchCollapsed) m.set("branchCollapsed", true);
   if (obj.branchParent) m.set("branchParent", obj.branchParent);
   if (obj.branchMode) m.set("branchMode", obj.branchMode);
+  if (obj.branchAutoShift) m.set("branchAutoShift", obj.branchAutoShift);
 }
 
 function readObjectByType(m: Y.Map<unknown>): BoardObject | null {

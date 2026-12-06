@@ -67,13 +67,14 @@ export function safeHref(raw: string): string {
   return "";
 }
 
-function runToHtml(run: TextRun): string {
+function runToHtml(run: TextRun, fontSize?: number, baseFont?: string): string {
   let html = escapeHtml(run.text).replace(/\n/g, "<br>");
   const styles: string[] = [];
-  if (run.fontScale && Number.isFinite(run.fontScale) && run.fontScale > 0 && run.fontScale <= 100)
+  if (fontSize != null) styles.push(`font-size:${fontSize * (run.fontScale ?? 1)}px`);
+  else if (run.fontScale && Number.isFinite(run.fontScale) && run.fontScale > 0 && run.fontScale <= 100)
     styles.push(`font-size:${run.fontScale}em`);
-  if (run.fontFamily && /^[\p{L}\p{N}\s,'"_-]{1,200}$/u.test(run.fontFamily))
-    styles.push(`font-family:${run.fontFamily}`);
+  const font = run.fontFamily ?? baseFont;
+  if (font && /^[\p{L}\p{N}\s,'"_-]{1,200}$/u.test(font)) styles.push(`font-family:${font}`);
   if (run.bold) styles.push("font-weight:700");
   if (run.italic) styles.push("font-style:italic");
   const deco: string[] = [];
@@ -93,8 +94,8 @@ function runToHtml(run: TextRun): string {
 }
 
 /** Render runs to an HTML string (for display + for seeding the editor). Empty → "". */
-export function runsToHtml(runs: TextRun[]): string {
-  return runs.map(runToHtml).join("");
+export function runsToHtml(runs: TextRun[], fontSize?: number, fontFamily?: string): string {
+  return runs.map((run) => runToHtml(run, fontSize, fontFamily)).join("");
 }
 
 /** Plain text of runs (newlines preserved) — for empty checks + width measuring. */

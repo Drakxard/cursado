@@ -226,13 +226,24 @@ export class BranchLayer {
   associate(id: string): void {
     const r = this.host.bounds(id);
     if (!r) return;
-    const target = this.dropTarget ?? this.nearby(r, id),
-      parent = this.index.parents.get(id);
+    const parent = this.index.parents.get(id);
+    // Attached rows keep their hierarchy when adjusting an edge horizontally.
+    // Reparenting them requires an explicit destination hovered during the drag.
+    const target = this.dropTarget ?? (parent ? undefined : this.nearby(r, id));
     if (target && target !== parent) {
       if (setBranchParent(this.host.doc, id, target)) objectsMap(this.host.doc).get(target)?.set("branchCollapsed", false);
     }
-    else if (parent && this.distance(parent, r, new Set([id, ...this.index.descendants(id)])) > 160)
-      setBranchParent(this.host.doc, id);
+    else if (parent) {
+      const rows = (this.index.children.get(parent) ?? []).filter((child) => child !== id)
+        .flatMap((child) => { const rect = this.host.bounds(child); return rect ? [rect] : []; });
+      const p = this.host.bounds(parent);
+      if (p) {
+        const top = Math.min(p.y, ...rows.map((row) => row.y));
+        const bottom = Math.max(p.y, ...rows.map((row) => row.y));
+        if (r.y < top - 160 || r.y > bottom + 160 || r.x + r.width < p.x - 160)
+          setBranchParent(this.host.doc, id);
+      }
+    }
     this.candidate = undefined;
   }
 

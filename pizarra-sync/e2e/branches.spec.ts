@@ -304,7 +304,8 @@ test("existing branches compact and stay centered as subtrees fold, grow and los
       const rows = [...document.querySelectorAll<HTMLElement>('.komu-text[data-id]')]
         .filter((el) => objects.get(el.dataset.id)?.get("branchParent") === "root")
         .map((el) => ({ id: el.dataset.id, ...{ top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom } }));
-      const top = Math.min(...rows.map((r) => r.top)), bottom = Math.max(...rows.map((r) => r.bottom));
+      const visible = [...document.querySelectorAll<HTMLElement>('.komu-text[data-id]:not([data-id="root"])')].map((el) => el.getBoundingClientRect());
+      const top = Math.min(...visible.map((r) => r.top)), bottom = Math.max(...visible.map((r) => r.bottom));
       return { centerError: Math.abs((top + bottom - root.top - root.bottom) / 2), height: bottom - top, rows };
     });
     let packed = await metrics();
@@ -339,12 +340,12 @@ test("existing branches compact and stay centered as subtrees fold, grow and los
   } finally { await a.close(); }
 });
 
-test("expanding into long neighboring text lengthens only that branch without separating sibling rows", async ({ browser }) => {
+test("expanding near long text separates neighboring contours with short edges and reversible spacing", async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-collision"), { viewport: { width: 2200, height: 1200 } });
   try {
     await seed(a.page, [
       { id: "long", x: 390, y: 100, runs: [{ text: "Análisis de los componentes: variación estacional, tendencia, cíclica e irregular." }], branchParent: "root", branchEnabled: true },
-      { id: "expand", x: 390, y: 300, runs: [{ text: "Información adicional" }], branchParent: "root", branchCollapsed: true },
+      { id: "expand", x: 390, y: 300, runs: [{ text: "Más detalles" }], branchParent: "root", branchCollapsed: true },
       ...[0, 1, 2].map((i) => ({ id: `row${i}`, x: 650, y: 600 + 200 * i, runs: [{ text: `Detalle ${i}` }], branchParent: "expand", branchCollapsed: true })),
       { id: "hidden", x: 900, y: 600, runs: [{ text: "Subdetalle" }], branchParent: "row0" },
     ]);
@@ -353,18 +354,20 @@ test("expanding into long neighboring text lengthens only that branch without se
     await toggle(a.page, "expand").click();
     await expect(a.page.locator('.komu-text[data-id="row0"]')).toBeVisible();
     const expanded = await positions();
-    expect(expanded.map((r) => [r!.x, r!.y])).toEqual(original.map((r) => [r!.x, r!.y]));
+    expect(expanded.map((r) => r!.x)).toEqual(original.map((r) => r!.x));
+    expect(expanded[0]!.y).toBe(original[0]!.y);
+    expect(Math.abs(Number(expanded[1]!.y) - Number(original[1]!.y))).toBeLessThan(160);
     const child = (await objJSON(a.page, "row0"))!;
-    expect(child.x).toBeGreaterThan(650);
+    expect(child.x).toBe(650);
     expect(Number((await objJSON(a.page, "hidden"))!.x) - 900).toBe(Number(child.x) - 650);
     const collision = await a.page.evaluate(() => {
       const obstacle = document.querySelector('.komu-text[data-id="long"]')!.getBoundingClientRect();
       const rows = [...document.querySelectorAll<HTMLElement>('.komu-text[data-id^="row"]')].map((el) => el.getBoundingClientRect());
       return { verticallyOverlapping: rows.some((r) => r.top < obstacle.bottom && r.bottom > obstacle.top),
-        horizontalGap: Math.min(...rows.map((r) => r.left)) - obstacle.right };
+        verticalGap: Math.min(...rows.map((r) => r.top)) - obstacle.bottom };
     });
-    expect(collision.verticallyOverlapping).toBe(true);
-    expect(collision.horizontalGap).toBeGreaterThan(34);
+    expect(collision.verticallyOverlapping).toBe(false);
+    expect(collision.verticalGap).toBeGreaterThanOrEqual(15);
     await a.page.keyboard.press("Control+z");
     expect((await objJSON(a.page, "expand"))!.branchCollapsed).toBe(true);
     expect((await objJSON(a.page, "row0"))!.x).toBe(650);
@@ -373,7 +376,89 @@ test("expanding into long neighboring text lengthens only that branch without se
     await toggle(a.page, "expand").click();
     await toggle(a.page, "expand").click();
     expect((await objJSON(a.page, "row0"))!.x).toBe(child.x);
-    expect((await positions()).map((r) => [r!.x, r!.y])).toEqual(original.map((r) => [r!.x, r!.y]));
+    const reopened = await positions();
+    for (let i = 0; i < reopened.length; i++) {
+      expect(reopened[i]!.x).toBe(expanded[i]!.x);
+      expect(Number(reopened[i]!.y)).toBeCloseTo(Number(expanded[i]!.y), 5);
+    }
+  } finally { await a.close(); }
+});
+
+test("contour spacing readjusts after editing and manual edge adjustment preserves the nested hierarchy", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-readjust"), { viewport: { width: 2400, height: 1200 } });
+  try {
+    const longText = "Un hermano con una redacción extensa que obliga a alargar la arista de la rama vecina.";
+    await seed(a.page, [
+      { id: "sibling", x: 390, y: 100, runs: [{ text: longText }], branchParent: "root" },
+      { id: "parent", x: 390, y: 300, runs: [{ text: "Tema" }], branchParent: "root" },
+      ...[0, 1, 2].map((i) => ({ id: `detail${i}`, x: 650, y: 600 + i * 100,
+        runs: [{ text: `Detalle ${i}` }], branchParent: "parent" })),
+    ]);
+    const original = await Promise.all(["root", "sibling", "parent"].map((id) => objJSON(a.page, id)));
+    const expanded = Number((await objJSON(a.page, "detail0"))!.x);
+    expect(expanded).toBe(650);
+    // Automatic clearance survives storage, but is removed when no longer needed.
+    await a.page.reload();
+    await expect(toggle(a.page, "parent")).toBeVisible();
+    expect((await objJSON(a.page, "detail0"))!.x).toBe(expanded);
+    await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("sibling").set("width", 200));
+    expect((await objJSON(a.page, "detail0"))!.x).toBe(650);
+    await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("sibling").delete("width"));
+    expect((await objJSON(a.page, "detail0"))!.x).toBe(expanded);
+    await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("sibling").set("runs", [{ text: "Breve" }]));
+    expect((await objJSON(a.page, "detail0"))!.x).toBe(650);
+    const cal = await calibrate(a.page);
+    const row = (await objJSON(a.page, "detail1"))!;
+    const start = worldToScreen(cal, Number(row.x) + 20, Number(row.y) + 15);
+    await a.page.mouse.move(start.x, start.y); await a.page.mouse.down();
+    await a.page.mouse.move(start.x + 250 * cal.scale, start.y, { steps: 12 }); await a.page.mouse.up();
+    expect(await objJSON(a.page, "detail1")).toMatchObject({ x: 900, branchParent: "parent" });
+    const after = await Promise.all(["root", "sibling", "parent"].map((id) => objJSON(a.page, id)));
+    expect(after.map((r) => r!.x)).toEqual(original.map((r) => r!.x));
+    expect(after[0]!.y).toBe(original[0]!.y);
+    await a.page.keyboard.press("Control+z");
+    expect(await objJSON(a.page, "detail1")).toMatchObject({ x: 650, branchParent: "parent" });
+  } finally { await a.close(); }
+});
+
+test("copying editor text preserves original fonts and mixed sizes across zoom and a differently styled destination", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("font-copy"), { clipboard: true, viewport: { width: 2200, height: 1400 } });
+  try {
+    await seed(a.page, [
+      { id: "source", x: 100, y: 300, fontSize: 32, fontFamily: "Georgia", runs: [
+        { text: "Original ", color: "#336699" },
+        { text: "Grande", fontScale: 1.5, fontFamily: "Courier New", bold: true },
+      ] },
+      { id: "destination", x: 100, y: 550, fontSize: 56, fontFamily: "Arial", runs: [{ text: "Destino" }] },
+    ]);
+    for (const zoom of [.6, 1.5]) {
+      await a.page.evaluate((zoom) => {
+        const { stage, viewport } = (window as any).__komuboard.canvas;
+        stage.scale({ x: zoom, y: zoom }); stage.position({ x: 100, y: 100 }); viewport.scheduleSync(true);
+      }, zoom);
+      await expect(a.page.locator(".text-layer")).not.toHaveAttribute("data-camera-motion");
+      const source = (await a.page.locator('.komu-text[data-id="source"]').boundingBox())!;
+      await a.page.mouse.dblclick(source.x + 10, source.y + 10);
+      await editor(a.page).press("Control+a"); await editor(a.page).press("Control+c");
+      await editor(a.page).press("Control+Enter");
+      const destination = (await a.page.locator('.komu-text[data-id="destination"]').boundingBox())!;
+      await a.page.mouse.dblclick(destination.x + 10, destination.y + 10);
+      await editor(a.page).press("Control+a"); await editor(a.page).press("Control+v");
+      await editor(a.page).press("Control+Enter");
+      const dest = (await objJSON(a.page, "destination"))!;
+      expect(dest.fontSize).toBeCloseTo(32, 3);
+      expect(dest.fontFamily).toBe("Georgia");
+      const runs = dest.runs as any[];
+      expect(runs.map((r) => r.text).join("")).toBe("Original Grande");
+      expect(runs.find((r) => r.text.includes("Original")).color).toBe("#336699");
+      const large = runs.find((r) => r.text.includes("Grande"));
+      expect(large.fontScale).toBeCloseTo(1.5, 3);
+      expect(large.fontFamily.replaceAll('"', '')).toBe("Courier New");
+      expect(large.bold).toBe(true);
+    }
+    await a.page.reload();
+    await expect(a.page.locator('.komu-text[data-id="destination"]')).toBeVisible();
+    expect((await objJSON(a.page, "destination"))!.fontSize).toBeCloseTo(32, 3);
   } finally { await a.close(); }
 });
 
