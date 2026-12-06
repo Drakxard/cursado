@@ -31,7 +31,7 @@ async function setup(t, bytes = pdfFixture(1), nodeContext = null) {
   const frame = page.frameLocator('iframe')
   await expect(frame.locator('#editorFreeTextButton')).toHaveClass(/pdfjs-custom-editor-tool-button/)
   const pdf = page.frames().find(frame => frame.url().includes('viewer.html'))
-  await pdf.waitForFunction(() => window.PDFViewerApplication?.pdfDocument?.numPages === 1 &&
+  await pdf.waitForFunction(() => window.PDFViewerApplication?.pdfDocument?.numPages > 0 &&
     window.PDFViewerApplication.pdfViewer.getPageView(0)?.renderingState === 3)
   await frame.locator('#viewerContainer').click({ position: { x: 10, y: 100 } })
   return { page, frame, pdf }

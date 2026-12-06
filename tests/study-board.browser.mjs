@@ -83,7 +83,7 @@ async function fixture(context) {
       const send=(type,data={})=>parent.postMessage({type,session,boardId,...data},location.origin);
       window.pinAt=hash=>send('board-library:pin-position',{nodeId:window.context.nodeId,pdfId:window.context.pdfId,hash});
       addEventListener('message',event=>{if(event.source!==parent||event.origin!==location.origin)return;
-        if(['board-library:init','board-library:reader-open'].includes(event.data.type)){window.context=event.data;window.reference=event.data.reference||window.reference;if(window.reference)setTimeout(()=>send('board-library:reader-rendered',{requestId:event.data.requestId}),200);}
+        if(['board-library:init','board-library:reader-open'].includes(event.data.type)){window.context=event.data;window.reference=event.data.reference||window.reference;if(event.data.readingPosition)window.restoreHidden=frameElement.parentElement.getAttribute('aria-hidden');if(window.reference)setTimeout(()=>send('board-library:reader-rendered',{requestId:event.data.requestId}),200);}
         if(event.data.type==='board-library:reader-context')window.context=event.data;
         if(event.data.type==='board-library:reader-visibility')window.visibility.push(event.data.visible)});
       addEventListener('keydown',event=>{if(['Escape','<'].includes(event.key))send('board-library:reader-closed')});send('board-library:ready');
@@ -136,13 +136,13 @@ test('tree nodes retain independent PDF source positions and restore them before
   await expect.poll(() => position('topic-a')).toEqual({pdfId,hash:'#page=2&zoom=125,0,420'})
   await reader.locator('body').press('<')
   await open('topic-b'); await expect(pdf).toBeVisible()
-  assert.equal(await reader.evaluate(() => window.context.positionPinned), false)
+  await expect.poll(() => reader.evaluate(() => window.context.positionPinned)).toBe(false)
   await reader.evaluate(() => window.pinAt('#page=5&zoom=100,0,180'))
   await expect.poll(() => position('topic-b')).toEqual({pdfId,hash:'#page=5&zoom=100,0,180'})
   await reader.locator('body').press('<')
   await open('topic-a')
-  await expect(pdf.locator('..')).toHaveAttribute('aria-hidden','true')
   await expect(pdf).toBeVisible()
+  assert.equal(await reader.evaluate(() => window.restoreHidden),'true')
   assert.equal(await reader.evaluate(() => window.context.readingPosition),'#page=2&zoom=125,0,420')
   assert.equal(await reader.evaluate(() => window.retainedSource),'same PDF')
   await reader.evaluate(() => window.pinAt('#page=8&zoom=150,0,100')) // toggle off
