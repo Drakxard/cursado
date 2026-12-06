@@ -735,6 +735,15 @@ html.pdfjs-custom-presentation-preparing #viewerContainer {
 .pdfjs-node-position-button[hidden] { display: none !important; }
 .pdfjs-node-position-button.toggled { color: #f97316; background-color: color-mix(in srgb, #f97316 18%, transparent); }
 
+/* Keep the reader toolbar focused on the tools used while studying. */
+#pdfjs-custom-tag-button,
+#pagesZipButton,
+#secondaryPagesZipButton,
+#editorStamp,
+#printButton {
+  display: none !important;
+}
+
 .pdfjs-custom-translate-button {
   background-image: none !important;
   color: var(--toolbar-icon-color, #374151);

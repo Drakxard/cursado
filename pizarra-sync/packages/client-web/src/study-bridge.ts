@@ -380,7 +380,13 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
     const study = objectsMap(doc).get(id)?.get('study') as StudyAttachment | undefined
     if (study?.kind !== 'pdf') return
     canvas.finishStudyEdits()
-    card(id)?.classList.add('study-opening'); send('open', { id, study })
+    const { index } = canvas.studyBranchContext()
+    const inTree = index.parents.has(id) || !!index.children.get(id)?.length
+    const position = objectsMap(doc).get(id)?.get('branchPdfPosition') as {pdfId:string;hash:string} | undefined
+    if (inTree && !study.pinned) pinPdf(id,true)
+    card(id)?.classList.add('study-opening'); send('open', { id, study,
+      ...(inTree ? { nodeId:id,pdfId:id,canPin:objectsMap(doc).get(id)?.get('locked')!==true,
+        positionPinned:position?.pdfId===id,readingPosition:position?.pdfId===id ? position.hash : undefined } : {}) })
   }
   onDocument('study-open-pdf', ((event: CustomEvent) => openPdf(event.detail.id)) as EventListener)
   type CardPress = { id: string; pointer: number; x: number; y: number; held: boolean; textLink: boolean; diagram: boolean; timer?: ReturnType<typeof setTimeout> }

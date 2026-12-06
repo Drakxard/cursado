@@ -2519,11 +2519,13 @@
     state.boardNodeContext = context;
     const button = document.getElementById("boardNodePositionButton");
     if (!button) return;
-    button.hidden = !context?.nodeId || !context?.pdfId;
+    button.hidden = false;
     button.disabled = !context?.canPin;
     button.classList.toggle("toggled", !!context?.positionPinned);
     button.setAttribute("aria-pressed", String(!!context?.positionPinned));
-    button.title = context?.positionPinned ? "Quitar posición fijada de este nodo" : "Fijar esta posición para este nodo";
+    button.title = !context?.nodeId || !context?.pdfId
+      ? "Seleccioná un nodo del árbol y abrí su fuente con < para fijar una posición"
+      : !context.canPin ? "Este nodo está bloqueado" : context.positionPinned ? "Quitar posición fijada de este nodo" : "Fijar esta posición para este nodo";
     button.setAttribute("aria-label", button.title);
   }
 

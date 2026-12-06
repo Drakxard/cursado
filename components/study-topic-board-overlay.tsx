@@ -251,7 +251,7 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
         if (data.type === 'study-board:changed') { dirtyRevision.current = data.revision ?? dirtyRevision.current + 1; void refreshTasks() }
         if (data.type === 'study-board:open') {
           const study = data.study as StudyAttachment
-          if (study?.kind === 'pdf') { const reference = boardPdfReference(study.reference); if (reference) openReader(reference) }
+          if (study?.kind === 'pdf') { const reference = boardPdfReference(study.reference); if (reference) openReader(reference, data) }
           else if (study?.kind === 'board') navigate(study.reference)
           else if (study?.kind === 'important') { setAttachment({ id: data.id, study }); setSplit(true) }
           else if (study) setAttachment({ id: data.id, study })

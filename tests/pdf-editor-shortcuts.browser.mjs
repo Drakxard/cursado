@@ -39,6 +39,19 @@ async function setup(t, bytes = pdfFixture(1), nodeContext = null) {
 
 const mode = pdf => pdf.evaluate(() => window.PDFViewerApplication.pdfViewer.annotationEditorMode)
 
+test('reader toolbar shows the node pin and keeps printing only in the tools menu', async t => {
+  const { frame } = await setup(t)
+  const pin = frame.locator('#boardNodePositionButton')
+  await expect(pin).toBeVisible()
+  await expect(pin).toBeDisabled()
+  await expect(pin).toHaveAttribute('title',/Seleccioná un nodo/)
+  for (const id of ['pdfjs-custom-tag-button','pagesZipButton','editorStampButton','printButton'])
+    await expect(frame.locator('#'+id)).toBeHidden()
+  await frame.locator('#secondaryToolbarToggleButton').click()
+  await expect(frame.locator('#secondaryPrint')).toBeVisible()
+  await expect(frame.locator('#secondaryPagesZipButton')).toBeHidden()
+})
+
 test('T arms text placement; Escape commits text and exits the tool before a later Escape returns to the board', async t => {
   const { page, frame, pdf } = await setup(t)
   await page.keyboard.press('t')
