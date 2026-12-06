@@ -1,4 +1,5 @@
 import { installSpelling } from './spelling';
+import { BranchLayer } from './branch-layer';
 import { paintStudy } from "./study-render";
 import { studyPdfRuns } from './study-pdf-link';
 // src/text-layer.ts — the board's text objects as an HTML overlay (display boxes + the editor).
@@ -68,6 +69,7 @@ import {
   runsAreBulleted,
   runsToHtml,
   runsToText,
+  splitRunLines,
   safeColor,
   safeHref,
   setMarkAllRuns,
@@ -112,6 +114,8 @@ export interface TextLayerOptions {
   onShapesMoved?: () => void;
   /** Refresh screen-sized canvas chrome after the composited camera settles. */
   onCameraSettled?: () => void;
+  /** Keep the newly opened child editor and its parent comfortably in view. */
+  onBranchEditor?: (bounds: { x: number; y: number; width: number; height: number }) => void;
   /** Ungroup the current selection — fired by the group box's "Ungroup" chip. The canvas owns the
    *  ungroup (it spans both selection subsystems). */
   onUngroup?: () => void;
@@ -119,6 +123,8 @@ export interface TextLayerOptions {
 
 /** A live editing session: a contenteditable box for a new (id === null) or existing text object. */
 interface EditSession {
+  /** New child editor, before it has any persistent board object. */
+  branchParent?: string;
   id: string | null;
   /** The positioned box element (geometry, shape outline, fill). */
   el: HTMLDivElement;
@@ -151,6 +157,7 @@ interface EditSession {
 /** A peer's in-progress edit, streamed over awareness (geometry travels too so a brand-new box —
  *  not yet in the doc — can be rendered before it commits). */
 interface TextEditState {
+  branchParent?: string;
   id: string | null;
   x: number;
   y: number;
@@ -291,6 +298,7 @@ function sameNumMap(a: Map<string, number>, b: Map<string, number>): boolean {
 }
 
 export class TextLayer {
+  readonly branches: BranchLayer;
   private readonly root: HTMLDivElement;
   /** Export mode: culling is suspended so EVERY object mounts — a whole-board export must include the
    *  off-screen ones the viewport would normally leave unrendered. */
@@ -302,6 +310,7 @@ export class TextLayer {
   /** Suspend/restore viewport culling (mount all objects / cull again) and re-render. */
   setExportMode(on: boolean): void {
     this.exportMode = on;
+    this.branches.exporting = on;
     this.render();
   }
   /** id → rendered display element (kept in sync with the doc). */
@@ -474,6 +483,7 @@ export class TextLayer {
   private readonly selected = new Set<string>();
   /** In-progress drag of the text selection (world-space offset from the grab point). */
   private moveState: { startX: number; startY: number; dx: number; dy: number } | null = null;
+  private branchMoveIds = new Set<string>();
   /** Stamps stuck to a host that's being dragged — they glide along live (committed via the schema). */
   private movingAttached = new Set<string>();
   /** Stamps stuck to a host being rotated/resized — they glide live (committed by transformAttachedStamps). */
@@ -491,6 +501,13 @@ export class TextLayer {
     this.root = document.createElement("div");
     this.root.className = "text-layer";
     opts.container.appendChild(this.root);
+    this.branches = new BranchLayer({
+      doc: opts.doc, root: this.root, camera: opts.camera,
+      bounds: id => this.worldRectOf(id, true),
+      activate: id => this.toggleBranch(id),
+      selectEdge: () => { this.commit(); this.clearSelection(); },
+      canInteract: () => opts.canOpenLink?.() !== false,
+    });
     opts.container.addEventListener('pointerdown', this.finishCameraMotion, true);
     // Links share the canvas hit surface, so distinguish a click from a drag.
     opts.container.addEventListener('pointerdown', this.onLinkDown, true);
@@ -562,6 +579,18 @@ export class TextLayer {
       return;
     }
     this.finishCameraMotion();
+    this.branches.sync();
+    if (
+      (this.edit?.id && !this.branches.isVisible(this.edit.id)) ||
+      (this.edit?.branchParent && !this.branches.isVisible(this.edit.branchParent))
+    ) this.commit();
+    let selectionChanged = false;
+    for (const id of this.selected) {
+      if (!this.branches.isVisible(id) || !this.objects.has(id)) {
+        this.selected.delete(id);
+        selectionChanged = true;
+      }
+    }
     const order = orderArray(this.opts.doc).toArray();
     const cull = this.cullRect();
     const seen = new Set<string>();
@@ -606,6 +635,10 @@ export class TextLayer {
     if (this.stickyGhost) this.root.appendChild(this.stickyGhost); // …and the placement ghost above all
     if (this.stampGhost) this.root.appendChild(this.stampGhost); // stamp preview stays above objects too
     this.renderedCamera = { ...this.opts.camera() };
+    this.updateBranchDraft();
+    this.branches.layout();
+    if (this.remoteEdits.size) this.renderRemoteEdits();
+    if (selectionChanged) { this.refreshSelectionChrome(); this.opts.onSelectionChange?.(); }
   }
 
   /** Create (if absent) + paint + lay out one object's element and (re)append it in z-order. Shared by
@@ -746,6 +779,7 @@ export class TextLayer {
     obj: BoardObject,
     cull: { x0: number; y0: number; x1: number; y1: number } | null,
   ): boolean {
+    if (!this.branches.isVisible(id)) return false;
     if (!cull || this.isExempt(id)) return true;
     const r = this.cullAABB(id, obj);
     if (!r) return true;
@@ -1315,6 +1349,7 @@ export class TextLayer {
    *  it follows the shape's in-progress position. Called alongside onShapesMoved (which keeps the
    *  opacity-0 Konva connectors — still the click hit-surface until Step 6 — in sync). ADR-0009 P3. */
   private rerouteBoundConnectors(): void {
+    this.branches.layout();
     for (const [id, el] of this.inkEls) {
       const m = this.objects.get(id);
       const obj = m ? readObject(m) : null;
@@ -1707,6 +1742,7 @@ export class TextLayer {
     this.positionBar(); // follows the editor OR the selection-mode box as the camera moves
     this.updateResizeChrome();
     this.renderedCamera = { ...this.opts.camera() };
+    this.updateBranchDraft(); this.branches.layout();
     if (this.pendingCameraRender) {
       this.pendingCameraRender = false;
       this.render();
@@ -1746,6 +1782,7 @@ export class TextLayer {
     for (let i = order.length - 1; i >= 0; i--) {
       const id = order[i];
       if (!id) continue;
+      if (!this.branches.isVisible(id)) continue;
       const obj = this.readObj(id);
       // Strokes hit-test precisely (their AABB is mostly empty): broad-phase the padded AABB, then
       // the true distance to the polyline ≤ half the stroke width (matches Konva's hitStrokeWidth).
@@ -1834,6 +1871,148 @@ export class TextLayer {
   }
 
   // ---- editing ----
+
+  /** Toggle a single ordinary element; empty branches open the existing focused editor. */
+  toggleBranch(id?: string): void {
+    if (!id) {
+      if (this.selected.size !== 1) return;
+      id = [...this.selected][0]!;
+    }
+    const map = this.objects.get(id);
+    if (
+      !map ||
+      map.get("locked") === true ||
+      map.get("type") === "connector" ||
+      !this.branches.isVisible(id)
+    )
+      return;
+    if (this.edit) this.commit();
+    this.branches.clearEdge();
+    const children = this.branches.index.children.get(id) ?? [];
+    const open = children.length > 0 && !this.branches.index.collapsed.has(id);
+    this.opts.doc.transact(() => {
+      map.set("branchEnabled", true);
+      map.set("branchCollapsed", open);
+    });
+    if (!children.length) {
+      const p = this.worldRectOf(id);
+      if (!p) return;
+      const obj = this.readObj(id);
+      this.opts.onBranchEditor?.({
+        x: p.x,
+        y: p.y,
+        width: p.width + 530,
+        height: Math.max(100, p.height),
+      });
+      this.openEditor({
+        id: null,
+        branchParent: id,
+        x: p.x + p.width + 170,
+        y: p.y,
+        fontSize: obj?.type === "text" ? obj.fontSize : DEFAULT_TEXT_SIZE,
+        fontFamily: obj?.type === "text" ? obj.fontFamily : DEFAULT_TEXT_FONT,
+        align: "left",
+      });
+    }
+  }
+
+  private updateBranchDraft(): void {
+    const e = this.edit;
+    this.branches.draft = e?.branchParent
+      ? {
+          parent: e.branchParent,
+          rect: {
+            x: e.x,
+            y: e.y,
+            width: Math.max(180, e.el.offsetWidth / Math.max(0.01, this.opts.camera().scale)),
+            height: Math.max(
+              e.fontSize * 1.4,
+              e.el.offsetHeight / Math.max(0.01, this.opts.camera().scale),
+            ),
+          },
+        }
+      : null;
+  }
+
+  private commitBranchRows(e: EditSession, runs: TextRun[], parent: string): void {
+    const lines = splitRunLines(runs);
+    let y = e.y;
+    const probe = document.createElement("div");
+    probe.className = "komu-text";
+    Object.assign(probe.style, {
+      visibility: "hidden",
+      fontSize: `${e.fontSize}px`,
+      fontFamily: e.fontFamily,
+      whiteSpace: e.width == null ? "pre" : "pre-wrap",
+      width: e.width == null ? "max-content" : `${e.width}px`,
+    });
+    this.root.append(probe);
+    try {
+      const heights = lines.map((line) => {
+        probe.innerHTML = runsToHtml(line);
+        return Math.max(e.fontSize * 1.4, probe.offsetHeight);
+      });
+      if (e.branchParent && !e.id) {
+        const bounds = this.worldRectOf(parent, true);
+        if (bounds)
+          y =
+            bounds.y +
+            bounds.height / 2 -
+            (heights.reduce((a, b) => a + b, 0) + Math.max(0, lines.length - 1) * 8) / 2;
+      }
+      this.opts.doc.transact(() => {
+        lines.forEach((line, i) => {
+          const rowHeight = heights[i]!;
+          if (i === 0 && e.id && this.objects.has(e.id)) {
+            setTextRuns(this.opts.doc, e.id, line);
+            setTextStyle(this.opts.doc, e.id, {
+              fontSize: e.fontSize,
+              fontFamily: e.fontFamily,
+              align: e.align,
+            });
+          } else {
+            addText(this.opts.doc, {
+              id: randomId("tx"),
+              type: "text",
+              x: e.x,
+              y,
+              runs: line,
+              ...(e.width == null ? {} : { width: e.width }),
+              fontSize: e.fontSize,
+              fontFamily: e.fontFamily,
+              align: e.align,
+              authorId: String(this.opts.awareness.clientID),
+              branchEnabled: true,
+              branchCollapsed: true,
+              ...(this.objects.has(parent) ? { branchParent: parent } : {}),
+            });
+          }
+          y += rowHeight + 8;
+        });
+        // Additional lines edited into a row become siblings; keep lower rows clear.
+        if (e.id && lines.length > 1) {
+          const siblings = (this.branches.index.children.get(parent) ?? [])
+            .filter((id) => id !== e.id)
+            .map((id) => ({ id, r: this.worldRectOf(id, true) }))
+            .filter((v) => v.r && v.r.y > e.y)
+            .sort((a, b) => a.r!.y - b.r!.y);
+          let nextY = y;
+          for (const { id, r } of siblings) {
+            if (r!.y >= nextY) break;
+            const delta = nextY - r!.y;
+            translateObjects(this.opts.doc, [id, ...this.branches.index.descendants(id)], 0, delta);
+            nextY += r!.height + 8;
+          }
+        }
+        if (this.objects.has(parent)) {
+          this.objects.get(parent)!.set("branchEnabled", true);
+          if (e.branchParent) this.objects.get(parent)!.set("branchCollapsed", false);
+        }
+      });
+    } finally {
+      probe.remove();
+    }
+  }
 
   isEditing(): boolean {
     return this.edit !== null;
@@ -2068,6 +2247,7 @@ export class TextLayer {
   ): void {
     const el = document.createElement("div");
     el.className = "komu-text komu-text-editor";
+    if (session.branchParent) el.dataset.branchDraft = session.branchParent;
     if (session.id && (this.objects.get(session.id)?.get('study') as TextObject['study'])?.kind === 'pdf') {
       el.dataset.study = 'pdf'; el.dataset.id = session.id;
     }
@@ -2121,7 +2301,11 @@ export class TextLayer {
     );
 
     el.addEventListener("pointerdown", (e) => e.stopPropagation()); // don't reach Konva (marquee/draw)
-    editable.addEventListener("input", () => this.scheduleEditBroadcast());
+    editable.addEventListener("input", () => {
+      this.scheduleEditBroadcast(); this.updateBranchDraft();
+      if (!this.edit?.branchParent && !session.shape && !session.bg) this.branches.preview(session, session.id ?? undefined);
+      else this.branches.layout();
+    });
     editable.addEventListener("keydown", (e) => {
       // Esc or ⌘/Ctrl+Enter commits.
       if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
@@ -2151,6 +2335,9 @@ export class TextLayer {
     });
 
     editable.focus();
+    this.updateBranchDraft();
+    if (!session.branchParent && !session.shape && !session.bg) this.branches.preview(session, session.id ?? undefined);
+    else this.branches.layout();
     if (caretAt) this.caretToPoint(editable, caretAt.x, caretAt.y);
     else if (selectAll) this.selectAllEditor(editable);
     else this.caretToEnd(editable);
@@ -2460,12 +2647,14 @@ export class TextLayer {
   /** Select a text box (additive toggles it within the current selection). Selecting any grouped
    *  object selects its whole group; toggling a member off removes the whole group. */
   selectText(id: string, additive = false): void {
+    if (!this.branches.isVisible(id)) return;
+    this.branches.clearEdge();
     if (!additive) this.selected.clear();
     const group = expandGroups(this.opts.doc, [id]);
     if (additive && this.selected.has(id)) {
       for (const g of group) this.selected.delete(g);
     } else {
-      for (const g of group) this.selected.add(g);
+      for (const g of group) if (this.branches.isVisible(g)) this.selected.add(g);
     }
     this.refreshSelectionChrome();
     this.opts.onSelectionChange?.();
@@ -2477,6 +2666,7 @@ export class TextLayer {
     return false;
   }
   clearSelection(): void {
+    this.branches.clearEdge();
     if (!this.selected.size) return;
     this.selected.clear();
     this.refreshSelectionChrome();
@@ -2496,6 +2686,7 @@ export class TextLayer {
     // Walk the doc, not the mounted maps — viewport culling means off-screen objects have no element
     // yet, but ⌘A must still select every object on the board.
     for (const id of orderArray(this.opts.doc).toArray()) {
+      if (!this.branches.isVisible(id)) continue;
       const m = this.objects.get(id);
       const t = m?.get("type");
       if (m?.get("locked") === true) continue; // ⌘A selects the actionable (unlocked) objects
@@ -2511,6 +2702,7 @@ export class TextLayer {
   selectInBox(box: WorldRect, additive: boolean, notify = true): boolean {
     const next = additive ? new Set(this.selected) : new Set<string>();
     for (const [id, size] of this.sizes) {
+      if (!this.branches.isVisible(id)) continue;
       const m = this.objects.get(id);
       const obj = m ? readObject(m) : null;
       if (
@@ -2540,7 +2732,7 @@ export class TextLayer {
         next.add(id);
       }
     }
-    for (const id of expandGroups(this.opts.doc, next)) next.add(id); // whole groups
+    for (const id of expandGroups(this.opts.doc, next)) if (this.branches.isVisible(id)) next.add(id);
     if (next.size === this.selected.size && [...next].every(id => this.selected.has(id))) return false;
     this.selected.clear();
     for (const id of next) this.selected.add(id);
@@ -2549,6 +2741,7 @@ export class TextLayer {
     return true;
   }
   deleteSelected(): void {
+    if (this.branches.deleteEdge()) return;
     if (!this.selected.size) return;
     const ids = [...this.selected];
     this.selected.clear();
@@ -2576,7 +2769,11 @@ export class TextLayer {
   /** Begin dragging the current text selection from a world point. */
   beginMove(world: { x: number; y: number }): void {
     if (!this.selected.size || this.hasLockedSelection()) return; // a locked member anchors the selection
+    for (const id of this.selected) for (const child of this.branches.index.descendants(id)) {
+      if (this.objects.get(child)?.get("locked") === true) return;
+    }
     this.moveState = { startX: world.x, startY: world.y, dx: 0, dy: 0 };
+    this.branchMoveIds.clear(); this.branches.folded.clear();
     this.movingAttached = this.attachedStampsOf(this.selected); // stickers ride their host live
     this.updateSelectionBar(); // hide the floating toolbar while dragging (re-shows on release)
   }
@@ -2675,6 +2872,20 @@ export class TextLayer {
     if (!mv) return;
     mv.dx = world.x - mv.startX;
     mv.dy = world.y - mv.startY;
+    if (!this.branchMoveIds.size && Math.hypot(mv.dx, mv.dy) * this.opts.camera().scale >= 3) {
+      for (const id of this.selected) {
+        this.branchMoveIds.add(id);
+        const descendants = this.branches.index.descendants(id);
+        for (const child of descendants) this.branchMoveIds.add(child);
+        let parent = this.branches.index.parents.get(id), ancestorSelected = false;
+        while (parent) {
+          if (this.selected.has(parent)) { ancestorSelected = true; break; }
+          parent = this.branches.index.parents.get(parent);
+        }
+        if (descendants.size && !ancestorSelected) this.branches.folded.add(id);
+      }
+      if (this.branches.folded.size) this.render();
+    }
     for (const id of this.selected) {
       const m = this.objects.get(id);
       const obj = m ? readObject(m) : null;
@@ -2723,6 +2934,9 @@ export class TextLayer {
     this.updateResizeChrome(); // keep the handles glued to the box while it moves
     this.opts.onShapesMoved?.(); // re-route connectors bound to the moving shapes (live)
     this.rerouteBoundConnectors(); // …and re-paint the visible DOM connectors so they follow too
+    const single = this.selected.size === 1 ? [...this.selected][0] : undefined;
+    const moving = single ? this.worldRectOf(single) : null;
+    this.branches.preview(moving ?? undefined,single);
     // Stream the live drag to peers (throttled) — ephemeral, the doc commits on release.
     const now = Date.now();
     if (broadcast && now - this.lastTextDragSent >= EDIT_BROADCAST_MS) {
@@ -2743,16 +2957,25 @@ export class TextLayer {
       // One transaction → one undo step for a mixed move. Connectors commit specially (a bound end
       // detaches to a free point unless its shape moves too); everything else offsets via translateObjects.
       this.opts.doc.transact(() => {
+        for (const id of this.branches.folded) this.objects.get(id)?.set("branchCollapsed",true);
         const others: string[] = [];
-        for (const id of this.selected) {
+        const moving = this.branchMoveIds.size ? this.branchMoveIds : this.selected;
+        for (const id of moving) {
           if (this.objects.get(id)?.get("type") === "connector")
             this.commitConnectorMove(id, mv.dx, mv.dy);
           else others.push(id);
         }
         if (others.length) translateObjects(this.opts.doc, others, mv.dx, mv.dy);
+        this.branches.sync();
+        for (const id of this.selected) if (!this.branches.index.parents.has(id) || !moving.has(this.branches.index.parents.get(id)!)) {
+          const object = this.readObj(id);
+          if (object?.branchEnabled || (object?.type === "text" && !object.study && !object.bg && !object.shape)) this.branches.associate(id);
+        }
       });
     }
     this.opts.awareness.setLocalStateField("drag", null);
+    this.branchMoveIds.clear(); this.branches.folded.clear(); this.branches.preview();
+    this.render();
     this.updateSelectionBar(); // moveState cleared → re-show the toolbar for the (still-selected) box
   }
   /** Commit a connector body-move: each end becomes a free point at its resolved start + the drag
@@ -2985,7 +3208,12 @@ export class TextLayer {
 
   /** Live world rect of ANY text / sticky / shape box by id (regardless of local selection) — for
    *  the canvas to fold a *peer's* selection into a group box. null if `id` isn't a text box. */
-  worldRectOf(id: string): { x: number; y: number; width: number; height: number } | null {
+  worldRectOf(id: string, includeHidden = false): { x: number; y: number; width: number; height: number } | null {
+    if (!includeHidden && !this.branches.isVisible(id)) return null;
+    if (this.edit?.id === id) {
+      const e = this.edit, scale = Math.max(.01,this.opts.camera().scale);
+      return {x:e.x,y:e.y,width:e.el.offsetWidth/scale,height:e.el.offsetHeight/scale};
+    }
     const m = this.objects.get(id);
     const obj = m ? readObject(m) : null;
     if (
@@ -2998,8 +3226,8 @@ export class TextLayer {
       return null;
     const g = this.effectiveGeom(id, obj);
     const sz = this.sizes.get(id);
-    const width = g.width ?? (obj.type === "text" ? obj.width : undefined) ?? sz?.w ?? 0;
-    const height = g.height ?? (obj.type === "text" ? obj.height : undefined) ?? sz?.h ?? 0;
+    const width = g.width ?? (obj.type === "text" ? obj.width : undefined) ?? sz?.w ?? (obj.type === "text" ? Math.max(20,...runsToText(obj.runs).split('\n').map(line=>line.length*obj.fontSize*.6)) : 0);
+    const height = g.height ?? (obj.type === "text" ? obj.height : undefined) ?? sz?.h ?? (obj.type === "text" ? Math.max(1,runsToText(obj.runs).split('\n').length)*obj.fontSize*1.4 : 0);
     return { x: g.x, y: g.y, width, height };
   }
 
@@ -4476,6 +4704,7 @@ export class TextLayer {
       align: e.align,
       runs: elementToRuns(e.editable),
     };
+    if (e.branchParent) state.branchParent = e.branchParent;
     if (e.width != null) state.width = e.width;
     if (e.bg != null) state.bg = e.bg;
     if (e.shape != null) state.shape = e.shape;
@@ -4499,6 +4728,8 @@ export class TextLayer {
       if (cid === local) continue;
       const st = raw as { textedit?: unknown; color?: unknown };
       const te = st.textedit as TextEditState | undefined;
+      if (te?.id && !this.branches.isVisible(te.id)) continue;
+      if (te?.branchParent && (!this.branches.isVisible(te.branchParent) || this.branches.index.collapsed.has(te.branchParent))) continue;
       if (!te || typeof te !== "object" || !Array.isArray(te.runs)) continue;
       if (typeof te.x !== "number" || typeof te.y !== "number") continue;
       any = true;
@@ -4589,15 +4820,20 @@ export class TextLayer {
     }
     const rawRuns = elementToRuns(e.editable); // read the DOM before detaching it
     const runs = e.id && (this.objects.get(e.id)?.get('study') as TextObject['study'])?.kind === 'pdf' ? studyPdfRuns(e.id, rawRuns) : rawRuns;
+    const parent = e.branchParent ?? (e.id ? this.branches.index.parents.get(e.id) :
+      (!e.shape && !e.bg ? this.branches.nearby(e) : undefined));
     const hasText = runsToText(runs).trim().length > 0;
     const keep = hasText || e.bg != null || e.shape != null; // a sticky/shape persists when empty
+    this.branches.draft = null; this.branches.preview();
     if (e.id) {
       const disp = this.els.get(e.id);
       if (disp) disp.style.display = ""; // unhide the display copy
     }
     e.el.remove();
 
-    if (e.id) {
+    if (parent && hasText && !e.shape && !e.bg) {
+      this.commitBranchRows(e,runs,parent);
+    } else if (e.id) {
       const id = e.id;
       // Existing box: an empty (non-sticky) result deletes it; otherwise replace runs + block style.
       if (keep) {
@@ -4650,6 +4886,7 @@ export class TextLayer {
     this.refreshSelectionChrome();
     // The doc observer fires render(), which (re)paints / removes the display element.
     this.opts.onCommitted?.(keepTool, cancelTool);
+    this.branches.layout();
   }
 
   destroy(): void {
@@ -4677,6 +4914,7 @@ export class TextLayer {
     this.remoteEditSignatures.clear();
     this.remoteGeom.clear();
     this.bar.destroy();
+    this.branches.destroy();
     this.opts.container.removeEventListener('pointerdown', this.onLinkDown, true);
     window.removeEventListener('pointermove', this.onLinkMove, true);
     window.removeEventListener('pointerup', this.onLinkUp, true);

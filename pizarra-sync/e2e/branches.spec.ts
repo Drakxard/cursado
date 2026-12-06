@@ -1,0 +1,363 @@
+import { test, expect, type Page } from "@playwright/test";
+import { connectPeer, uniqueRoom, objJSON, calibrate, worldToScreen } from "./helpers";
+
+test("moving a selected subtree preserves its internal fold states and undoes as one action", async ({
+  browser,
+}) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-group"), {
+    viewport: { width: 1800, height: 1100 },
+  });
+  await seed(a.page, [
+    {
+      id: "child",
+      x: 390,
+      y: 160,
+      runs: [{ text: "Tema" }],
+      branchParent: "root",
+      branchEnabled: true,
+    },
+    {
+      id: "detail",
+      x: 650,
+      y: 160,
+      runs: [{ text: "Detalle" }],
+      branchParent: "child",
+      branchEnabled: true,
+    },
+  ]);
+  await a.page.evaluate(() => (window as any).__komuboard.canvas.selectAll());
+  const cal = await calibrate(a.page),
+    at = worldToScreen(cal, 120, 175);
+  await a.page.mouse.move(at.x, at.y);
+  await a.page.mouse.down();
+  await a.page.mouse.move(at.x + 40, at.y + 50, { steps: 8 });
+  await a.page.mouse.up();
+  expect((await objJSON(a.page, "root"))?.branchCollapsed).toBe(true);
+  expect((await objJSON(a.page, "child"))?.branchCollapsed).not.toBe(true);
+  expect((await objJSON(a.page, "detail"))?.x).toBe(690);
+  await toggle(a.page).click();
+  await expect(a.page.locator('.komu-text[data-id="detail"]')).toBeVisible();
+  // Undo the expansion, then the complete move (geometry + folding in one step).
+  await a.page.keyboard.press("Control+z");
+  await a.page.keyboard.press("Control+z");
+  expect((await objJSON(a.page, "root"))?.x).toBe(100);
+  expect((await objJSON(a.page, "detail"))?.x).toBe(650);
+  expect((await objJSON(a.page, "root"))?.branchCollapsed).not.toBe(true);
+  await a.close();
+});
+
+async function seed(page: Page, rows: Record<string, unknown>[] = []) {
+  await page.evaluate((rows) => {
+    const { doc } = (window as any).__komuboard,
+      objects = doc.getMap("objects"),
+      MapType = objects.constructor;
+    doc.transact(() => {
+      for (const row of [{ id: "root", x: 100, y: 160, runs: [{ text: "Ejemplo" }] }, ...rows]) {
+        const map = new MapType();
+        for (const [k, v] of Object.entries({
+          type: "text",
+          fontSize: 24,
+          fontFamily: "Arial",
+          align: "left",
+          authorId: "test",
+          ...row,
+        }))
+          map.set(k, v);
+        objects.set(row.id, map);
+        doc.getArray("order").push([row.id]);
+      }
+    });
+  }, rows);
+}
+async function select(page: Page, id = "root") {
+  await page.evaluate((id) => (window as any).__komuboard.canvas.selectById(id), id);
+}
+const editor = (page: Page) => page.locator(".komu-text-editor[contenteditable=true]");
+const toggle = (page: Page, id = "root") => page.locator(`[data-branch-toggle="${id}"]`);
+async function children(page: Page, parent = "root"): Promise<any[]> {
+  return page.evaluate(
+    (parent) =>
+      [...(window as any).__komuboard.doc.getMap("objects").values()]
+        .map((m: any) => m.toJSON())
+        .filter((o: any) => o.branchParent === parent)
+        .sort((a: any, b: any) => a.y - b.y),
+    parent,
+  );
+}
+
+test("images 1–4: immediate editor, independent rich rows, edge selector and recursive folding", async ({
+  browser,
+}, testInfo) => {
+  const a = await connectPeer(browser, uniqueRoom("branches"));
+  await seed(a.page);
+  await select(a.page);
+  await a.page.keyboard.press("Control+Enter");
+  await expect(editor(a.page)).toBeFocused();
+  await expect(toggle(a.page)).toHaveText("<");
+  await expect(a.page.locator('[data-branch-edge="root"]')).toBeVisible();
+  await a.page.screenshot({ path: testInfo.outputPath("initial-editor.png") });
+  await editor(a.page).fill(
+    "Unidad 1: Probabilidad\nUnidad 2: Variables aleatorias\n\nUnidad 3: Características",
+  );
+  await editor(a.page).press("Control+Enter");
+  await expect.poll(async () => (await children(a.page)).length).toBe(3);
+  const rows = await children(a.page);
+  for (const row of rows) await expect(toggle(a.page, row.id)).toHaveText(">");
+  const edgePoint = await a.page.locator('[data-branch-edge="root"]').evaluate((el) => {
+    const path = el as SVGPathElement,
+      at = path.getPointAtLength(30),
+      r = path.ownerSVGElement!.getBoundingClientRect();
+    return { x: at.x + r.x, y: at.y + r.y };
+  });
+  await a.page.mouse.click(edgePoint.x, edgePoint.y);
+  await expect(a.page.getByRole("toolbar", { name: "Tipo de conexión de la rama" })).toBeVisible();
+  await a.page.screenshot({ path: testInfo.outputPath("block-rows.png") });
+  await a.page.getByRole("button", { name: "⋖ Implicación", exact: true }).click();
+  await expect.poll(async () => (await objJSON(a.page, "root"))?.branchMode).toBe("implication");
+  await a.page.screenshot({ path: testInfo.outputPath("implication-rows.png") });
+  await toggle(a.page, rows[0].id).click();
+  await editor(a.page).fill("Detalle");
+  await editor(a.page).press("Control+Enter");
+  const detail = (await children(a.page, rows[0].id))[0];
+  await toggle(a.page, rows[0].id).click();
+  await toggle(a.page).click();
+  await expect(a.page.locator(`.komu-text[data-id="${rows[0].id}"]`)).toHaveCount(0);
+  await toggle(a.page).click();
+  await expect(a.page.locator(`.komu-text[data-id="${rows[0].id}"]`)).toBeVisible();
+  await expect(a.page.locator(`.komu-text[data-id="${detail.id}"]`)).toHaveCount(0);
+  await select(a.page);
+  await a.page.keyboard.press("Control+Enter");
+  await a.page.keyboard.press("Control+a");
+  expect(
+    await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.selectedIds()),
+  ).toEqual(["root"]);
+  await a.page.keyboard.press("Delete");
+  await expect.poll(async () => (await objJSON(a.page, "root")) === null).toBe(true);
+  await expect(a.page.locator(`.komu-text[data-id="${rows[0].id}"]`)).toBeVisible();
+  expect((await objJSON(a.page, detail.id))?.branchParent).toBe(rows[0].id);
+  await a.close();
+});
+
+test("HTML lists keep numbering, marks and links; empty draft and undo never leave phantom rows", async ({
+  browser,
+}) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-list"), { clipboard: true });
+  await seed(a.page);
+  await select(a.page);
+  await a.page.keyboard.press("Control+Enter");
+  await editor(a.page).press("Escape");
+  expect(await children(a.page)).toHaveLength(0);
+  await expect(toggle(a.page)).toHaveText(">");
+  await toggle(a.page).click();
+  await a.page.evaluate(async () => {
+    await navigator.clipboard.write([
+      new ClipboardItem({
+        "text/html": new Blob(
+          [
+            '<ol start="3"><li><b>Primero</b></li><li><a href="https://example.org">Segundo</a></li></ol><ul><li><i>Tercero</i></li></ul>',
+          ],
+          { type: "text/html" },
+        ),
+        "text/plain": new Blob(["3. Primero\n4. Segundo\n• Tercero"], { type: "text/plain" }),
+      }),
+    ]);
+  });
+  await editor(a.page).press("Control+v");
+  await expect(editor(a.page)).toContainText("Tercero");
+  await editor(a.page).press("Control+Enter");
+  const rows = await children(a.page);
+  expect(rows.map((row) => row.runs.map((r: any) => r.text).join(""))).toEqual([
+    "3. Primero",
+    "4. Segundo",
+    "• Tercero",
+  ]);
+  expect(rows[0].runs.some((r: any) => r.bold)).toBe(true);
+  expect(
+    rows[1].runs.some((r: any) => r.link && new URL(r.link).href === "https://example.org/"),
+  ).toBe(true);
+  await a.page.keyboard.press("Control+z");
+  expect(await children(a.page)).toHaveLength(0);
+  await a.page.keyboard.press("Control+y");
+  expect(await children(a.page)).toHaveLength(3);
+  await a.close();
+});
+
+test("folded copy remaps the subtree, isolated rows detach, edges delete and SVG exports only visible content", async ({
+  browser,
+}) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-copy"));
+  await seed(a.page, [
+    {
+      id: "child",
+      x: 390,
+      y: 160,
+      runs: [{ text: "ContenidoOculto" }],
+      branchParent: "root",
+      branchEnabled: true,
+    },
+  ]);
+  await toggle(a.page).click();
+  await select(a.page);
+  const copy = await a.page.evaluate(() => {
+    const c = (window as any).__komuboard.canvas;
+    const source = c.copySelection();
+    c.pasteExternal(source);
+    return {
+      source,
+      objects: [...(window as any).__komuboard.doc.getMap("objects").values()].map((m: any) =>
+        m.toJSON(),
+      ),
+    };
+  });
+  expect(copy.source).toHaveLength(2);
+  const newRoot = copy.objects.find((o: any) => o.id !== "root" && o.runs?.[0]?.text === "Ejemplo");
+  const newChild = copy.objects.find(
+    (o: any) => o.id !== "child" && o.runs?.[0]?.text === "ContenidoOculto",
+  );
+  expect(newChild.branchParent).toBe(newRoot.id);
+  const foldedSvg = await a.page.evaluate(
+    async () => await (await (window as any).__komuboard.canvas.exportSvg()).text(),
+  );
+  expect(foldedSvg).not.toContain("ContenidoOculto");
+  expect(foldedSvg).not.toContain('class="branch-toggle"');
+  await toggle(a.page).click();
+  await select(a.page, "child");
+  const isolated = await a.page.evaluate(() => {
+    const c = (window as any).__komuboard.canvas;
+    c.pasteExternal(c.copySelection());
+    const id = c.textLayer.selectedIds()[0];
+    return (window as any).__komuboard.doc.getMap("objects").get(id).toJSON();
+  });
+  expect(isolated.branchParent).toBeUndefined();
+  const expandedSvg = await a.page.evaluate(
+    async () => await (await (window as any).__komuboard.canvas.exportSvg()).text(),
+  );
+  expect(expandedSvg).toContain("ContenidoOculto");
+  expect(expandedSvg).toContain('data-branch-edge="root"');
+  await a.page.locator('[data-branch-edge="root"]').dispatchEvent("pointerdown", { bubbles: true });
+  await a.page.keyboard.press("Delete");
+  expect((await objJSON(a.page, "child"))?.branchParent).toBeUndefined();
+  await a.page.keyboard.press("Control+z");
+  expect((await objJSON(a.page, "child"))?.branchParent).toBe("root");
+  await a.close();
+});
+
+test("proximity reattaches a detached subtree at a different zoom without changing layout", async ({
+  browser,
+}) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-snap"), {
+    viewport: { width: 1800, height: 1100 },
+  });
+  await seed(a.page, [
+    {
+      id: "child",
+      x: 390,
+      y: 160,
+      runs: [{ text: "Tema" }],
+      branchParent: "root",
+      branchEnabled: true,
+    },
+    { id: "loose", x: 420, y: 400, runs: [{ text: "Suelto" }], branchEnabled: true },
+    {
+      id: "detail",
+      x: 680,
+      y: 400,
+      runs: [{ text: "Detalle" }],
+      branchParent: "loose",
+      branchEnabled: true,
+    },
+  ]);
+  await a.page.evaluate(() => (window as any).__komuboard.canvas.zoomStep(-1));
+  const cal = await calibrate(a.page),
+    start = worldToScreen(cal, 440, 415),
+    end = worldToScreen(cal, 410, 225);
+  await a.page.mouse.move(start.x, start.y);
+  await a.page.mouse.down();
+  await a.page.mouse.move(end.x, end.y, { steps: 12 });
+  await expect(a.page.locator(".branch-edges path.candidate")).toHaveCount(1);
+  await a.page.mouse.up();
+  expect((await objJSON(a.page, "loose"))?.branchParent).toBe("root");
+  expect(
+    Number((await objJSON(a.page, "detail"))?.x) - Number((await objJSON(a.page, "loose"))?.x),
+  ).toBe(260);
+  await a.page.keyboard.press("Control+z");
+  expect((await objJSON(a.page, "loose"))?.branchParent).toBeUndefined();
+  expect((await objJSON(a.page, "loose"))?.y).toBe(400);
+  await a.close();
+});
+
+test("drag folds and carries descendants; far drop detaches; nearby T text joins and reorders", async ({
+  browser,
+}) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-move"), {
+    viewport: { width: 2200, height: 1300 },
+  });
+  await seed(a.page, [
+    {
+      id: "child",
+      x: 390,
+      y: 160,
+      runs: [{ text: "Tema" }],
+      branchParent: "root",
+      branchEnabled: true,
+    },
+    {
+      id: "grandchild",
+      x: 650,
+      y: 160,
+      runs: [{ text: "Detalle" }],
+      branchParent: "child",
+      branchEnabled: true,
+    },
+  ]);
+  const cal = await calibrate(a.page),
+    start = worldToScreen(cal, 410, 175),
+    end = { x: start.x + 240, y: start.y + 170 };
+  await a.page.mouse.move(start.x, start.y);
+  await a.page.mouse.down();
+  await a.page.mouse.move(end.x, end.y, { steps: 12 });
+  await expect(a.page.locator('.komu-text[data-id="grandchild"]')).toHaveCount(0);
+  await a.page.mouse.up();
+  const child = await objJSON(a.page, "child"),
+    grandchild = await objJSON(a.page, "grandchild");
+  expect(child?.branchParent).toBeUndefined();
+  expect(child?.branchCollapsed).toBe(true);
+  expect(Number(grandchild?.x) - Number(child?.x)).toBe(260);
+  expect(Number(grandchild?.y) - Number(child?.y)).toBe(0);
+  await toggle(a.page, "child").click();
+  await expect(a.page.locator('.komu-text[data-id="grandchild"]')).toBeVisible();
+  await a.page.keyboard.press("t");
+  const pos = worldToScreen(cal, Number(grandchild?.x), Number(grandchild?.y) + 50);
+  await a.page.mouse.click(pos.x, pos.y);
+  await expect(editor(a.page)).toBeFocused();
+  await editor(a.page).fill("Nuevo cercano");
+  await editor(a.page).press("Control+Enter");
+  expect(
+    (await children(a.page, "child")).map((r) => r.runs.map((v: any) => v.text).join("")),
+  ).toEqual(["Detalle", "Nuevo cercano"]);
+  await a.close();
+});
+
+test("two sessions share folds, branch modes and restored content after reload", async ({
+  browser,
+}) => {
+  const room = uniqueRoom("branch-peers"),
+    a = await connectPeer(browser, room),
+    b = await connectPeer(browser, room);
+  await seed(a.page);
+  await select(a.page);
+  await a.page.keyboard.press("Control+Enter");
+  await editor(a.page).fill("Uno\nDos");
+  await editor(a.page).press("Control+Enter");
+  await expect.poll(async () => (await children(b.page)).length).toBe(2);
+  await toggle(a.page).click();
+  await expect(toggle(b.page)).toHaveText(">");
+  await expect(b.page.locator('.komu-text[data-id]:not([data-id="root"])')).toHaveCount(0);
+  await b.page.reload();
+  await expect(toggle(b.page)).toHaveText(">");
+  await toggle(b.page).click();
+  await expect(toggle(a.page)).toHaveText("<");
+  expect(await children(b.page)).toHaveLength(2);
+  await a.close();
+  await b.close();
+});

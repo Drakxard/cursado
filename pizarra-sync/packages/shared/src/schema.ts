@@ -19,7 +19,15 @@ import { CUSTOM_SHAPE, customShapeOf } from "./shapes";
 // is the dotted highlighter. The pen panel only exposes the first three; the draw bar all four.
 export type StrokeStyle = "solid" | "dashed" | "highlight" | "highlight-dashed";
 
-export interface StrokeObject {
+/** Optional outline fields. Kept individually in Y.Map so independent edits merge. */
+export interface BranchNode {
+  branchEnabled?: boolean;
+  branchCollapsed?: boolean;
+  branchParent?: string;
+  branchMode?: "block" | "implication";
+}
+
+export interface StrokeObject extends BranchNode {
   id: string;
   type: "stroke";
   /** Group membership — objects sharing a `groupId` select / move / transform / delete as one unit. */
@@ -96,7 +104,7 @@ export interface ConnectorEnd {
   side?: ConnectorSide;
 }
 
-export interface ConnectorObject {
+export interface ConnectorObject extends BranchNode {
   id: string;
   type: "connector";
   /** Group membership — see {@link StrokeObject.groupId}. */
@@ -128,7 +136,7 @@ export function defaultCapsFor(kind: ConnectorKind): {
   return { startCap: "none", endCap: "line" }; // arrow / elbow → open head
 }
 
-export interface TextObject {
+export interface TextObject extends BranchNode {
   study?: { kind: string; [key: string]: any };
   id: string;
   type: "text";
@@ -175,7 +183,7 @@ export interface TextObject {
 /** A FigJam-style stamp/sticker: an emoji or mark image placed on the board. `src` is `mark:<name>`
  *  (a bundled SVG in src/assets/stamps) or `emoji:<codepoint>` (a Noto SVG at /emoji/<codepoint>.svg).
  *  Square; `x,y` is its CENTRE; it rotates about that centre. */
-export interface StampObject {
+export interface StampObject extends BranchNode {
   id: string;
   type: "stamp";
   /** Group membership — see {@link StrokeObject.groupId}. */
@@ -201,7 +209,7 @@ export const DEFAULT_STAMP_SIZE = 48;
 /** An uploaded image. `x,y` is its top-left (like text/shapes), with `width`/`height` in canvas units.
  *  `src` is a stable reference to the bytes in R2 (the client resolves it to a URL) — never the bytes
  *  themselves, which would bloat the doc. Selectable / movable / resizable like any box. */
-export interface ImageObject {
+export interface ImageObject extends BranchNode {
   /** Source/full image for editable PlantUML or Mermaid diagrams (legacy field names). */
   plantumlSource?: string;
   plantumlFullSrc?: string;
@@ -311,6 +319,7 @@ export function addStroke(doc: Y.Doc, stroke: StrokeObject): void {
     m.set("style", stroke.style);
     m.set("opacity", stroke.opacity);
     m.set("authorId", stroke.authorId);
+    writeBranchFields(m, stroke);
     objectsMap(doc).set(stroke.id, m);
     orderArray(doc).push([stroke.id]);
   });
@@ -339,6 +348,7 @@ export function addText(doc: Y.Doc, t: TextObject): void {
     if (t.borderColor != null) m.set("borderColor", t.borderColor);
     if (t.borderStyle != null) m.set("borderStyle", t.borderStyle);
     m.set("authorId", t.authorId);
+    writeBranchFields(m, t);
     objectsMap(doc).set(t.id, m);
     orderArray(doc).push([t.id]);
   });
@@ -370,6 +380,7 @@ export function addConnector(doc: Y.Doc, c: ConnectorObject): void {
     m.set("endCap", c.endCap);
     if (c.label != null) m.set("label", c.label);
     m.set("authorId", c.authorId);
+    writeBranchFields(m, c);
     objectsMap(doc).set(c.id, m);
     orderArray(doc).push([c.id]);
   });
@@ -401,6 +412,12 @@ export function cloneObject(
   dy: number,
   idMap?: ReadonlyMap<string, string>,
 ): BoardObject {
+  obj = { ...obj };
+  if (obj.branchParent) {
+    const parent = idMap?.get(obj.branchParent);
+    if (parent) obj.branchParent = parent;
+    else delete obj.branchParent;
+  }
   if (obj.type === "stroke") {
     return {
       ...obj,
@@ -678,6 +695,10 @@ export function deleteObjects(doc: Y.Doc, ids: Iterable<string>): void {
     // A sticker dies with its host — UNLESS the sticker itself is locked (lock survives the cascade too).
     for (const sid of attachedStampIds(objs, idSet))
       if (objs.get(sid)?.get("locked") !== true) idSet.add(sid);
+    // A branch survives deletion of its parent, including when that parent was folded.
+    for (const [id, m] of objs) {
+      if (!idSet.has(id) && idSet.has(String(m.get("branchParent")))) m.delete("branchParent");
+    }
     for (const id of idSet) objs.delete(id);
     // One pass over the order array, deleting matching indices back-to-front so the
     // remaining indices stay valid — O(n) instead of toArray().indexOf() per id (O(n²)).
@@ -750,6 +771,7 @@ export function addStamp(doc: Y.Doc, s: StampObject): void {
     if (s.rotation != null) m.set("rotation", s.rotation);
     if (s.attachedTo != null) m.set("attachedTo", s.attachedTo);
     m.set("authorId", s.authorId);
+    writeBranchFields(m, s);
     objectsMap(doc).set(s.id, m);
     orderArray(doc).push([s.id]);
   });
@@ -770,6 +792,7 @@ export function addImage(doc: Y.Doc, img: ImageObject): void {
     if (typeof img.plantumlFullSrc === "string") m.set("plantumlFullSrc", img.plantumlFullSrc);
     if (img.rotation != null) m.set("rotation", img.rotation);
     m.set("authorId", img.authorId);
+    writeBranchFields(m, img);
     objectsMap(doc).set(img.id, m);
     orderArray(doc).push([img.id]);
   });
@@ -868,7 +891,19 @@ export function readObject(m: Y.Map<unknown>): BoardObject | null {
   const groupId = m.get("groupId");
   if (typeof groupId === "string" && groupId) obj.groupId = groupId;
   if (m.get("locked") === true) obj.locked = true;
+  if (m.get("branchEnabled") === true) obj.branchEnabled = true;
+  if (m.get("branchCollapsed") === true) obj.branchCollapsed = true;
+  const parent = m.get("branchParent"), mode = m.get("branchMode");
+  if (typeof parent === "string" && parent && parent !== m.get("id")) obj.branchParent = parent;
+  if (mode === "block" || mode === "implication") obj.branchMode = mode;
   return obj;
+}
+
+function writeBranchFields(m: Y.Map<unknown>, obj: BranchNode): void {
+  if (obj.branchEnabled) m.set("branchEnabled", true);
+  if (obj.branchCollapsed) m.set("branchCollapsed", true);
+  if (obj.branchParent) m.set("branchParent", obj.branchParent);
+  if (obj.branchMode) m.set("branchMode", obj.branchMode);
 }
 
 function readObjectByType(m: Y.Map<unknown>): BoardObject | null {

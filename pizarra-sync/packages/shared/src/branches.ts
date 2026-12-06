@@ -1,0 +1,135 @@
+import type * as Y from "yjs";
+import { objectsMap, type BranchNode } from "./schema";
+
+export type BranchMode = NonNullable<BranchNode["branchMode"]>;
+
+/** Derived forest: no visibility flags or connector geometry are stored on children. */
+export class BranchIndex {
+  readonly parents = new Map<string, string>();
+  readonly children = new Map<string, string[]>();
+  readonly hidden = new Set<string>();
+  readonly enabled = new Set<string>();
+  readonly collapsed = new Set<string>();
+  private readonly modes = new Map<string, BranchMode>();
+
+  constructor(doc: Y.Doc, folded: Iterable<string> = []) {
+    const objects = objectsMap(doc);
+    for (const [id, map] of objects) {
+      if (map.get("type") === "connector") continue;
+      if (map.get("branchEnabled") === true) this.enabled.add(id);
+      if (map.get("branchCollapsed") === true) this.collapsed.add(id);
+      const parent = map.get("branchParent"),
+        mode = map.get("branchMode");
+      if (
+        typeof parent === "string" &&
+        parent !== id &&
+        objects.has(parent) &&
+        objects.get(parent)?.get("type") !== "connector"
+      )
+        this.parents.set(id, parent);
+      if (mode === "block" || mode === "implication") this.modes.set(id, mode);
+    }
+    for (const id of folded) this.collapsed.add(id);
+    // Concurrent reparenting can produce a cycle. Every peer breaks the same edge,
+    // without writing repair transactions into the collaborative document.
+    const done = new Set<string>();
+    for (const id of this.parents.keys()) {
+      const path: string[] = [],
+        seen = new Map<string, number>();
+      let at: string | undefined = id;
+      while (at && !done.has(at)) {
+        const cycle = seen.get(at);
+        if (cycle !== undefined) {
+          this.parents.delete(path.slice(cycle).sort()[0]!);
+          break;
+        }
+        seen.set(at, path.length);
+        path.push(at);
+        at = this.parents.get(at);
+      }
+      for (const node of path) done.add(node);
+    }
+    for (const [id, parent] of this.parents) {
+      const children = this.children.get(parent) ?? [];
+      children.push(id);
+      this.children.set(parent, children);
+      this.enabled.add(parent);
+    }
+    const stack: [string, boolean][] = [...objects.keys()]
+      .filter((id) => !this.parents.has(id))
+      .map((id) => [id, false]);
+    while (stack.length) {
+      const [id, hidden] = stack.pop()!;
+      if (hidden) this.hidden.add(id);
+      for (const child of this.children.get(id) ?? [])
+        stack.push([child, hidden || this.collapsed.has(id)]);
+    }
+    // Ordinary bound connectors and attached stickers follow the visibility of their hosts.
+    for (const [id, map] of objects) {
+      const attached = map.get("attachedTo");
+      if (typeof attached === "string" && this.hidden.has(attached)) this.hidden.add(id);
+      if (map.get("type") === "connector") {
+        const from = map.get("from") as { shapeId?: string } | undefined;
+        const to = map.get("to") as { shapeId?: string } | undefined;
+        if (
+          (from?.shapeId && this.hidden.has(from.shapeId)) ||
+          (to?.shapeId && this.hidden.has(to.shapeId))
+        )
+          this.hidden.add(id);
+      }
+    }
+  }
+
+  descendants(id: string): Set<string> {
+    const result = new Set<string>(),
+      queue = [...(this.children.get(id) ?? [])];
+    while (queue.length) {
+      const child = queue.pop()!;
+      if (child === id || result.has(child)) continue;
+      result.add(child);
+      queue.push(...(this.children.get(child) ?? []));
+    }
+    return result;
+  }
+
+  mode(id: string): BranchMode {
+    let at: string | undefined = id;
+    while (at) {
+      const mode = this.modes.get(at);
+      if (mode) return mode;
+      at = this.parents.get(at);
+    }
+    return "block";
+  }
+}
+
+export function setBranchParent(doc: Y.Doc, id: string, parent?: string): boolean {
+  const objects = objectsMap(doc),
+    node = objects.get(id);
+  if (!node || node.get("locked") === true || node.get("type") === "connector") return false;
+  if (parent) {
+    const target = objects.get(parent);
+    if (
+      !target ||
+      target.get("locked") === true ||
+      target.get("type") === "connector" ||
+      parent === id ||
+      new BranchIndex(doc).descendants(id).has(parent)
+    )
+      return false;
+  }
+  doc.transact(() => {
+    if (parent) {
+      node.set("branchParent", parent);
+      node.set("branchEnabled", true);
+      objects.get(parent)!.set("branchEnabled", true);
+    } else node.delete("branchParent");
+  });
+  return true;
+}
+
+export function detachBranchChildren(doc: Y.Doc, id: string): void {
+  doc.transact(() => {
+    for (const child of new BranchIndex(doc).children.get(id) ?? []) setBranchParent(doc, child);
+  });
+}

@@ -1280,6 +1280,44 @@ test('study typing keeps focus and caret across document updates', { timeout: 60
   assert.deepEqual(errors, [])
 })
 
+test('Study outline branches keep editor focus, independent rows and folded state through checkpoints', { timeout: 60000 }, async t => {
+  const { page, errors } = await pageRegression(t, 'outline-branches')
+  await page.goto(origin + '/study-fixture?board=outline-branches'); await loaded(page)
+  let frame = engine(page)
+  await page.mouse.dblclick(400, 250)
+  await frame.locator('.komu-text-editor[contenteditable="true"]').fill('Ejemplo')
+  await page.keyboard.press('Control+Enter')
+  const parent = await frame.evaluate(() => {
+    const { doc, canvas } = window.__komuboard
+    const map = [...doc.getMap('objects').values()].find(map => map.get('type') === 'text' && map.get('runs')?.some(run => run.text === 'Ejemplo'))
+    canvas.selectById(map.get('id')); return map.get('id')
+  })
+  await frame.locator('#board').click({ position: { x: 10, y: 10 } })
+  await frame.evaluate(id => window.__komuboard.canvas.selectById(id), parent)
+  await page.keyboard.press('Control+Enter')
+  let editor = frame.locator('.komu-text-editor[contenteditable="true"]')
+  await expect(editor).toBeFocused()
+  await editor.fill('Unidad 1: Probabilidad\nUnidad 2: Variables aleatorias\nUnidad 3: Características')
+  await page.keyboard.press('Control+Enter')
+  const rows = await frame.evaluate(id => [...window.__komuboard.doc.getMap('objects').values()]
+    .filter(map => map.get('branchParent') === id).map(map => map.get('id')), parent)
+  assert.equal(rows.length, 3)
+  for (const id of rows) await expect(frame.locator(`[data-branch-toggle="${id}"]`)).toHaveText('>')
+  await frame.locator(`[data-branch-toggle="${parent}"]`).click()
+  for (const id of rows) await expect(frame.locator(`.komu-text[data-id="${id}"]`)).toHaveCount(0)
+  await expect.poll(() => page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory()
+    const dir = await (await root.getDirectoryHandle('progreso')).getDirectoryHandle('pizarra-sync')
+    const record = JSON.parse(await (await (await dir.getFileHandle('outline-branches.json')).getFile()).text())
+    return !!record.draft
+  })).toBe(true)
+  await page.reload(); await loaded(page); frame = engine(page)
+  await expect(frame.locator(`[data-branch-toggle="${parent}"]`)).toHaveText('>')
+  await frame.locator(`[data-branch-toggle="${parent}"]`).click()
+  for (const id of rows) await expect(frame.locator(`.komu-text[data-id="${id}"]`)).toBeVisible()
+  assert.deepEqual(errors, [])
+})
+
 test('study compact palettes notes keep their horizontal layout and editing focus', { timeout: 60000 }, async t => {
   const { page, errors } = await pageRegression(t, 'compact-notes')
   await page.goto(origin + '/study-fixture?board=compact-notes'); await loaded(page)

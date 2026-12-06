@@ -7,7 +7,7 @@
 // It is purely additive: it reads the doc + awareness and owns its own hidden DOM — no renderer or
 // interaction code changes.
 
-import { objectsMap, orderArray, readObject, type BoardObject } from "@komuboard/shared";
+import { BranchIndex, objectsMap, orderArray, readObject, type BoardObject } from "@komuboard/shared";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
 
@@ -113,6 +113,7 @@ export function createBoardA11y(opts: BoardA11yOptions): BoardA11y {
 
   // ---- semantic mirror: rebuild the object list on doc change (debounced) ----
   const rebuild = (): void => {
+    const branches = new BranchIndex(opts.doc);
     const map = objectsMap(opts.doc);
     const order = orderArray(opts.doc).toArray();
     const seen = new Set<string>();
@@ -122,7 +123,7 @@ export function createBoardA11y(opts: BoardA11yOptions): BoardA11y {
       seen.add(id);
       const m = map.get(id);
       const o = m ? readObject(m) : null;
-      if (o) items.push({ id, label: objectLabel(o) });
+      if (o && !branches.hidden.has(id)) items.push({ id, label: objectLabel(o) });
     }
     const selectable = !!opts.selectObject;
     hint.textContent =

@@ -459,6 +459,11 @@ export class BoardCanvas {
       awareness: opts.awareness,
       camera: () => ({ scale: this.stage.scaleX(), x: this.stage.x(), y: this.stage.y() }),
       canOpenLink: () => this.tool === 'select',
+      onBranchEditor: bounds => {
+        const view = this.viewport.worldViewport(), margin = 32/this.viewport.scale();
+        if (bounds.x < view.x+margin || bounds.y < view.y+margin || bounds.x+bounds.width > view.x+view.width-margin || bounds.y+bounds.height > view.y+view.height-margin)
+          this.viewport.zoomToFitBox(bounds,this.viewport.scale());
+      },
       onCameraSettled: () => {
         this.renderSelectionBoxes();
         this.renderRemoteSelections(true);
@@ -803,6 +808,13 @@ export class BoardCanvas {
       // Filter whole object subtrees, not merely the crop: unselected overlapping objects must
       // never leak into a selection export. Selection handles, editors and peer chrome stay out.
       const filter = (child: HTMLElement) => {
+        if (child.matches?.(".branch-controls,.branch-bar,.branch-edge-hit")) return false;
+        if (child.classList?.contains("branch-layer")) return true;
+        if (child.dataset?.branchEdge && selected) {
+          const parent = child.dataset.branchEdge;
+          return selected.has(parent) && (this.textLayer.branches.index.children.get(parent) ?? [])
+            .filter(id => this.textLayer.branches.isVisible(id)).every(id => selected.has(id));
+        }
         if (child.parentNode !== this.textLayer.node) return true;
         const id = child.dataset?.id;
         return !!id && (!selected || selected.has(id)) &&
@@ -1351,6 +1363,7 @@ export class BoardCanvas {
     this.objects.forEach((m, id) => {
       const obj = readObject(m);
       if (obj?.type !== "connector") return;
+      if (!this.textLayer.branches.isVisible(id)) return;
       seen.add(id);
       this.connectorIds.add(id);
       for (const e of [obj.from, obj.to]) {
@@ -2030,12 +2043,16 @@ export class BoardCanvas {
       this.refreshConnectorSelection();
     }
   }
+  toggleBranchSelection(): void {
+    const ids = [...new Set(this.selectionIds())];
+    if (ids.length === 1) this.textLayer.toggleBranch(ids[0]);
+  }
   /** Select every object on the board (⌘A). */
   selectAll(): void {
     // Strokes select via the text-layer now (ADR-0009 P3); the canvas keeps no stroke selection.
     this.textLayer.selectAll();
     for (const id of this.connectorIds)
-      if (this.objects.get(id)?.get("locked") !== true) this.selectedConnectors.add(id); // skip locked
+      if (this.objects.get(id)?.get("locked") !== true && this.textLayer.branches.isVisible(id)) this.selectedConnectors.add(id);
     this.refreshConnectorSelection();
     // All subsystems settled — re-evaluate the transform box vs the union group box (a board with any
     // non-stroke object makes ⌘A a mixed selection → union box, transform box detached) and redraw it.
@@ -2045,6 +2062,7 @@ export class BoardCanvas {
    *  connectors too), then pan it into view if it's off-screen. Wired to the offscreen a11y mirror so
    *  keyboard users can pick an object and then act on it with the usual shortcuts (delete/nudge/…). */
   selectById(id: string): void {
+    if (!this.textLayer.branches.isVisible(id)) return;
     if (!this.objects.get(id)) return; // gone (e.g. a stale mirror item during a rebuild)
     this.clearSelection();
     this.textLayer.selectText(id); // fires onSelectionChange → selection box / handles / toolbar refresh
@@ -2220,7 +2238,9 @@ export class BoardCanvas {
   /** Copy the current selection (strokes + connectors + text/shapes) into the in-app clipboard. */
   /** Materialize the current selection as plain objects (copy source / alt-drag duplicate source). */
   private snapshotSelection(): BoardObject[] {
-    const ids = [...this.selectedConnectors, ...this.textLayer.selectedIds()];
+    const ids = new Set([...this.selectedConnectors, ...this.textLayer.selectedIds()]);
+    // Copying an outline parent carries its branch even while the children are folded.
+    for (const id of [...ids]) for (const child of this.textLayer.branches.index.descendants(id)) ids.add(child);
     const objs: BoardObject[] = [];
     for (const id of ids) {
       const m = this.objects.get(id);
@@ -2622,6 +2642,7 @@ export class BoardCanvas {
     const next = this.marqueeAdditive ? new Set(this.selectedConnectors) : new Set<string>();
     if (box.width >= 2 || box.height >= 2) {
       for (const id of this.connectorIds) {
+        if (!this.textLayer.branches.isVisible(id)) continue;
         const m = this.objects.get(id);
         const obj = m ? readObject(m) : null;
         if (obj?.type !== "connector" || obj.locked) continue; // a marquee never grabs locked connectors

@@ -91,6 +91,20 @@ export function runsToText(runs: TextRun[]): string {
   return runs.map((r) => r.text).join("");
 }
 
+/** Split logical lines without losing marks, links, bullets or numbering. */
+export function splitRunLines(runs: TextRun[]): TextRun[][] {
+  const lines: TextRun[][] = [[]];
+  for (const run of runs)
+    run.text
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .forEach((text, i) => {
+        if (i) lines.push([]);
+        if (text) lines[lines.length - 1]!.push({ ...run, text });
+      });
+  return lines.filter((line) => runsToText(line).trim());
+}
+
 const BULLET = "• ";
 /** True when every non-empty line of the runs begins with a bullet marker. */
 export function runsAreBulleted(runs: TextRun[]): boolean {
@@ -200,11 +214,24 @@ function walk(node: Node, marks: Marks, runs: TextRun[]): void {
     }
     // The browser wraps lines in <div>/<p> on Enter → newline before a block's content (but not
     // before the very first line).
-    if (tag === "DIV" || tag === "P") {
+    if (tag === "DIV" || tag === "P" || tag === "LI" || tag === "UL" || tag === "OL") {
       const last = runs[runs.length - 1];
       if (last && !last.text.endsWith("\n")) pushText(runs, "\n", marks);
     }
     const m: Marks = { ...marks };
+    if (tag === "LI") {
+      const list = el.parentElement;
+      if (list?.tagName === "OL") {
+        let number = Number(list.getAttribute("start") || 1);
+        for (const sibling of Array.from(list.children)) {
+          if (sibling.tagName !== "LI") continue;
+          if (sibling.hasAttribute("value")) number = Number(sibling.getAttribute("value"));
+          if (sibling === el) break;
+          number++;
+        }
+        pushText(runs, `${Number.isFinite(number) ? number : 1}. `, marks);
+      } else pushText(runs, "• ", marks);
+    }
     const fw = el.style.fontWeight;
     if (tag === "B" || tag === "STRONG" || fw === "bold" || (parseInt(fw, 10) || 0) >= 600)
       m.bold = true;
@@ -220,6 +247,10 @@ function walk(node: Node, marks: Marks, runs: TextRun[]): void {
       if (href) m.link = href;
     }
     walk(el, m, runs);
+    if (tag === "LI" || tag === "OL" || tag === "UL") {
+      const last = runs[runs.length - 1];
+      if (last && !last.text.endsWith("\n")) pushText(runs, "\n", marks);
+    }
   }
 }
 
