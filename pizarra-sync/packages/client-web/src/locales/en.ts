@@ -296,6 +296,7 @@ const dict: Record<string, string> = {
   "shortcuts.rotate": "Rotate (±15° / ±90° with Shift)",
   "shortcuts.navigate": "Navigate adjacent elements (tree: siblings / parent / child)",
   "shortcuts.createChild": "Create child node",
+  "shortcuts.createSibling": "Create sibling node",
   "shortcuts.zorder": "Bring to front / send to back",
   "shortcuts.pan": "Pan (hold)",
   "shortcuts.zoomInOut": "Zoom in / out",

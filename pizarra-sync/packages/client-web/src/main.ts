@@ -956,7 +956,8 @@ const shortcutsDialog = createDialog({
     `<div class="kbd-row"><span data-i18n="shortcuts.lockUnlock">Lock / unlock (toggle)</span><span><kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">L</kbd></span></div>` +
     '<div class="kbd-row"><span data-i18n="shortcuts.rotate">Rotate (±15° / ±90° with Shift)</span><span><kbd class="kbd">[</kbd> / <kbd class="kbd">]</kbd></span></div>' +
     '<div class="kbd-row"><span data-i18n="shortcuts.navigate">Navigate adjacent elements (tree: siblings / parent / child)</span><span><kbd class="kbd">←</kbd> <kbd class="kbd">↑</kbd> <kbd class="kbd">↓</kbd> <kbd class="kbd">→</kbd></span></div>' +
-    `<div class="kbd-row"><span data-i18n="shortcuts.createChild">Create child node</span><span><kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">Enter</kbd></span></div>` +
+    '<div class="kbd-row"><span data-i18n="shortcuts.createSibling">Create sibling node</span><kbd class="kbd">Enter</kbd></div>' +
+    `<div class="kbd-row"><span data-i18n="shortcuts.createChild">Create child node</span><span><kbd class="kbd">Tab</kbd> / <kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">Enter</kbd></span></div>` +
     `<div class="kbd-row"><span data-i18n="shortcuts.zorder">Bring to front / send to back</span><span><kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">]</kbd> / <kbd class="kbd">[</kbd></span></div>` +
     `<div class="kbd-row"><span data-i18n="common.undo">Undo</span><span><kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">Z</kbd></span></div>` +
     `<div class="kbd-row"><span data-i18n="common.redo">Redo</span><span><kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">${SHIFT_KEY}</kbd> <kbd class="kbd">Z</kbd></span></div>` +
@@ -1010,6 +1011,14 @@ window.addEventListener("keydown", (e) => {
     !((e.metaKey || e.ctrlKey) && ["z", "y"].includes(e.key.toLowerCase()))
   )
     return;
+  if ((e.key === "Enter" || e.key === "Tab") && !e.repeat && !e.isComposing &&
+    !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
+    !(e.target as HTMLElement | null)?.closest("button,a,select,[role=button]")) {
+    if (canvas.createBranchNodeSelection(e.key === "Enter" ? "sibling" : "child")) {
+      e.preventDefault();
+      return;
+    }
+  }
   if (e.key === "?") {
     shortcutsDialog.open();
     e.preventDefault();

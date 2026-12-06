@@ -2056,6 +2056,20 @@ export class BoardCanvas {
     if (ids.length === 1) this.textLayer.createBranchChild(ids[0]!);
   }
 
+  /** Plain Enter/Tab apply only to a single editable node in an existing tree. */
+  createBranchNodeSelection(kind: "sibling" | "child"): boolean {
+    const ids = [...new Set(this.selectionIds())];
+    if (ids.length !== 1) return false;
+    const id = ids[0]!, index = this.textLayer.branches.index;
+    const parent = index.parents.get(id), map = this.objects.get(id);
+    if ((!parent && !index.enabled.has(id)) || !map || map.get("locked") === true ||
+      map.get("type") === "connector" || !this.textLayer.branches.isVisible(id)) return false;
+    const target = kind === "sibling" ? parent : id;
+    if (!target || this.objects.get(target)?.get("locked") === true) return false;
+    this.textLayer.createBranchChild(target);
+    return true;
+  }
+
   /** Navigate the hierarchy in visual row order; ordinary objects use spatial neighbours. */
   navigateSelection(key: string): void {
     const ids = [...new Set(this.selectionIds())];
@@ -2072,7 +2086,6 @@ export class BoardCanvas {
       else if (key === "ArrowRight") {
         const children = sortRows(index.children.get(id) ?? []);
         if (children.length) {
-          this.objects.get(id)?.set("branchCollapsed", false);
           next = children[0];
         }
       } else {
@@ -2098,7 +2111,27 @@ export class BoardCanvas {
         if (forward > 0 && distance < best) { best = distance; next = candidate; }
       }
     }
-    if (next) this.selectById(next);
+    if (next) {
+      // Reveal one level at a time and fold the path as we leave it.
+      this.opts.doc.transact(() => {
+        const fold = (node: string): void => {
+          for (const child of [node, ...index.descendants(node)]) {
+            const map = this.objects.get(child);
+            if (index.children.get(child)?.length && map?.get("locked") !== true)
+              map?.set("branchCollapsed", true);
+          }
+        };
+        if (parent || index.enabled.has(id)) {
+          if (key === "ArrowLeft") fold(next);
+          else if (key === "ArrowRight") {
+            for (const child of index.children.get(id) ?? []) fold(child);
+            if (this.objects.get(id)?.get("locked") !== true)
+              this.objects.get(id)?.set("branchCollapsed", false);
+          } else { fold(id); fold(next); }
+        }
+      });
+      this.selectById(next);
+    }
   }
   /** Select every object on the board (⌘A). */
   selectAll(): void {

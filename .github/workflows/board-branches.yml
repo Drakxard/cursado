@@ -1,0 +1,50 @@
+name: Arboles de pizarra - navegacion y atajos
+
+on:
+  push:
+    paths:
+      - 'pizarra-sync/**'
+      - '.github/workflows/board-branches.yml'
+  pull_request:
+    paths:
+      - 'pizarra-sync/**'
+      - '.github/workflows/board-branches.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: board-branches-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  branches:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: pizarra-sync
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: pizarra-sync/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @komuboard/client-web typecheck
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Hermanos, hijos, navegacion, arrastre y deshacer
+        run: pnpm exec playwright test e2e/branches.spec.ts --workers=1 --retries=0 --reporter=list,html
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: board-branches-${{ github.sha }}
+          if-no-files-found: ignore
+          path: |
+            pizarra-sync/test-results/
+            pizarra-sync/playwright-report/

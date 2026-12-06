@@ -509,6 +509,7 @@ export class TextLayer {
       doc: opts.doc, root: this.root, camera: opts.camera,
       bounds: id => this.worldRectOf(id, true),
       activate: id => this.toggleBranch(id),
+      navigate: id => this.toggleBranch(id, true),
       expand: id => this.expandBranch(id),
       isDragging: () => this.moveState !== null,
       selectEdge: () => { this.commit(); this.clearSelection(); },
@@ -2009,7 +2010,7 @@ export class TextLayer {
   // ---- editing ----
 
   /** Toggle a single ordinary element; empty branches open the existing focused editor. */
-  toggleBranch(id?: string): void {
+  toggleBranch(id?: string, focus = false): void {
     if (!id) {
       if (this.selected.size !== 1) return;
       id = [...this.selected][0]!;
@@ -2027,6 +2028,15 @@ export class TextLayer {
     const children = this.branches.index.children.get(id) ?? [];
     const open = children.length > 0 && !this.branches.index.collapsed.has(id);
     this.opts.doc.transact(() => {
+      if (focus) {
+        const path = new Set([id!]);
+        let parent = this.branches.index.parents.get(id!);
+        while (parent) { path.add(parent); parent = this.branches.index.parents.get(parent); }
+        for (const node of this.branches.index.children.keys()) {
+          const other = this.objects.get(node);
+          if (!path.has(node) && other?.get("locked") !== true) other?.set("branchCollapsed", true);
+        }
+      }
       map.set("branchEnabled", true);
       map.set("branchCollapsed", open);
     });
@@ -3178,7 +3188,10 @@ export class TextLayer {
     this.rerouteBoundConnectors(); // …and re-paint the visible DOM connectors so they follow too
     const single = this.selected.size === 1 ? [...this.selected][0] : undefined;
     const moving = single ? this.worldRectOf(single) : null;
-    if (this.branchMoveIds.size) this.branches.dragOver(world, this.branchMoveIds);
+    if (this.branchMoveIds.size) {
+      this.branches.dragOver(world, this.branchMoveIds);
+      this.branches.updateDragConnections(this.selected, this.branchMoveIds);
+    }
     this.branches.preview(moving ?? undefined,single);
     // Stream the live drag to peers (throttled) — ephemeral, the doc commits on release.
     const now = Date.now();

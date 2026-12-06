@@ -21,6 +21,7 @@ interface BranchHost {
   camera(): Camera;
   bounds(id: string): BranchRect | null;
   activate(id: string): void;
+  navigate(id: string): void;
   expand(id: string): void;
   isDragging(): boolean;
   selectEdge(): void;
@@ -31,6 +32,8 @@ interface BranchHost {
 export class BranchLayer {
   index: BranchIndex;
   readonly folded = new Set<string>();
+  // Live disconnections are latched until release; the document commits with the move.
+  private readonly detached = new Set<string>();
   private readonly root = document.createElement("div");
   private readonly svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   private readonly controls = document.createElement("div");
@@ -60,7 +63,7 @@ export class BranchLayer {
     this.hoverTimer = setTimeout(() => {
       this.hoverTimer = undefined;
       if (this.hoverId === id && !this.host.isDragging() && this.isVisible(id) &&
-        objectsMap(this.host.doc).get(id)?.get("locked") !== true) this.host.activate(id);
+        objectsMap(this.host.doc).get(id)?.get("locked") !== true) this.host.navigate(id);
     }, 400);
   }
 
@@ -102,6 +105,7 @@ export class BranchLayer {
     this.hoverId = this.dragHover;
     this.dragHover = undefined;
     this.dropTarget = undefined;
+    this.detached.clear();
   }
 
   constructor(private readonly host: BranchHost) {
@@ -220,8 +224,24 @@ export class BranchLayer {
   }
 
   preview(point?: { x: number; y: number }, id?: string): void {
-    this.candidate = this.dropTarget ?? (point ? this.nearby(point, id) : undefined);
+    this.candidate = this.dropTarget ?? (point && (!id || !this.detached.has(id)) ? this.nearby(point, id) : undefined);
     this.layout();
+  }
+
+  /** Stop stretching an edge once its row leaves the attachment range in any direction. */
+  updateDragConnections(selected: Iterable<string>, moving: Set<string>): void {
+    for (const id of selected) {
+      const parent = this.index.parents.get(id);
+      if (!parent || moving.has(parent) || this.detached.has(id)) continue;
+      const r = this.host.bounds(id), p = this.host.bounds(parent);
+      const rows = (this.index.children.get(parent) ?? []).filter(child => !moving.has(child))
+        .flatMap(child => { const rect = this.host.bounds(child); return rect ? [rect] : []; });
+      if (r && p && (r.x < p.x + p.width + 34 ||
+        r.y < Math.min(p.y, ...rows.map(row => row.y)) - 160 ||
+        r.y > Math.max(p.y, ...rows.map(row => row.y)) + 160 ||
+        this.distance(parent, r, moving) > 200))
+        this.detached.add(id);
+    }
   }
 
   associate(id: string): void {
@@ -234,17 +254,7 @@ export class BranchLayer {
     if (target && target !== parent) {
       if (setBranchParent(this.host.doc, id, target)) objectsMap(this.host.doc).get(target)?.set("branchCollapsed", false);
     }
-    else if (parent) {
-      const rows = (this.index.children.get(parent) ?? []).filter((child) => child !== id)
-        .flatMap((child) => { const rect = this.host.bounds(child); return rect ? [rect] : []; });
-      const p = this.host.bounds(parent);
-      if (p) {
-        const top = Math.min(p.y, ...rows.map((row) => row.y));
-        const bottom = Math.max(p.y, ...rows.map((row) => row.y));
-        if (r.y < top - 160 || r.y > bottom + 160 || r.x + r.width < p.x - 160)
-          setBranchParent(this.host.doc, id);
-      }
-    }
+    else if (parent && this.detached.has(id)) setBranchParent(this.host.doc, id);
     this.candidate = undefined;
   }
 
@@ -266,7 +276,7 @@ export class BranchLayer {
       const p = this.host.bounds(id);
       if (!p) continue;
       const collapsed = this.index.collapsed.has(id) || this.folded.has(id);
-      const children = (this.index.children.get(id) ?? []).filter((child) => this.isVisible(child));
+      const children = (this.index.children.get(id) ?? []).filter((child) => this.isVisible(child) && !this.detached.has(child));
       const rows = children.flatMap((child) => {
         const r = this.host.bounds(child);
         return r ? [r] : [];

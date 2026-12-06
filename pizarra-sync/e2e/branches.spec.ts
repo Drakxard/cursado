@@ -75,6 +75,77 @@ async function select(page: Page, id = "root") {
 const editor = (page: Page) => page.locator(".komu-text-editor[contenteditable=true]");
 const toggle = (page: Page, id = "root") => page.locator(`[data-branch-toggle="${id}"]`);
 
+test("Enter creates a sibling and Tab creates a child of the selected tree node", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-enter-tab"));
+  try {
+    await seed(a.page, [
+      { id: "child", x: 390, y: 160, runs: [{ text: "Tema" }], branchParent: "root" },
+    ]);
+    await select(a.page, "child");
+    await a.page.keyboard.press("Enter");
+    await expect(editor(a.page)).toBeFocused();
+    await expect(editor(a.page)).toHaveAttribute("data-branch-draft", "root");
+    await editor(a.page).fill("Hermano nuevo");
+    await editor(a.page).press("Control+Enter");
+    await expect.poll(async () => (await children(a.page)).length).toBe(2);
+    const sibling = (await children(a.page)).find(row => row.id !== "child")!;
+    expect(sibling.branchParent).toBe("root");
+    await a.page.keyboard.press("Control+z");
+    await expect.poll(async () => (await children(a.page)).length).toBe(1);
+    await a.page.keyboard.press("Control+Shift+z");
+    await expect.poll(async () => (await children(a.page)).length).toBe(2);
+
+    await select(a.page, "child");
+    await a.page.keyboard.press("Tab");
+    await expect(editor(a.page)).toBeFocused();
+    await expect(editor(a.page)).toHaveAttribute("data-branch-draft", "child");
+    await editor(a.page).fill("Hijo nuevo");
+    await editor(a.page).press("Control+Enter");
+    await expect.poll(async () => (await children(a.page, "child")).length).toBe(1);
+    expect((await children(a.page, "child"))[0].branchParent).toBe("child");
+
+    await select(a.page, "root");
+    await a.page.keyboard.press("Enter"); // A root has no parent to receive a sibling.
+    await expect(editor(a.page)).toHaveCount(0);
+    await a.page.keyboard.press("Tab");
+    await expect(editor(a.page)).toHaveAttribute("data-branch-draft", "root");
+    await editor(a.page).press("Escape");
+  } finally { await a.close(); }
+});
+
+test("tree insertion shortcuts respect editing, modifiers, locked nodes and ordinary selections", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-insert-guards"));
+  try {
+    await seed(a.page, [
+      { id: "child", x: 390, y: 160, runs: [{ text: "Tema" }], branchParent: "root" },
+      { id: "ordinary", x: 100, y: 400, runs: [{ text: "Suelto" }] },
+    ]);
+    const handled = (key: string, extra: Record<string, unknown> = {}) => a.page.evaluate(({ key, extra }) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra });
+      document.body.dispatchEvent(event);
+      return event.defaultPrevented;
+    }, { key, extra });
+    await select(a.page, "ordinary");
+    for (const key of ["Enter", "Tab"]) expect(await handled(key)).toBe(false);
+    await select(a.page, "child");
+    for (const extra of [{ shiftKey: true }, { altKey: true }, { repeat: true }, { isComposing: true }]) {
+      for (const key of ["Enter", "Tab"]) expect(await handled(key, extra)).toBe(false);
+    }
+    await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("child").set("locked", true));
+    for (const key of ["Enter", "Tab"]) expect(await handled(key)).toBe(false);
+    await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("child").set("locked", false));
+    await select(a.page, "child");
+    await a.page.keyboard.press("Tab");
+    await expect(editor(a.page)).toBeFocused();
+    await editor(a.page).fill("Primera");
+    await editor(a.page).press("Enter");
+    await editor(a.page).press("X");
+    await expect(editor(a.page)).toHaveAttribute("data-branch-draft", "child");
+    expect(await children(a.page, "child")).toHaveLength(0);
+    await editor(a.page).press("Escape");
+  } finally { await a.close(); }
+});
+
 test("arrows navigate siblings, ancestors and folded descendants without moving objects", async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-keyboard"));
   try {
@@ -99,11 +170,77 @@ test("arrows navigate siblings, ancestors and folded descendants without moving 
     }
     await expect(toggle(a.page, "lower")).toHaveCount(0);
     await expect(toggle(a.page, "detail")).toHaveCount(0);
-    await expect(toggle(a.page, "upper")).toHaveText("<");
+    await expect(toggle(a.page, "root")).toHaveText(">");
+    await expect(toggle(a.page, "upper")).toHaveCount(0);
+    await a.page.keyboard.press("ArrowRight");
+    await expect(toggle(a.page, "upper")).toHaveText(">");
+    await a.page.keyboard.press("ArrowRight");
+    await expect(a.page.locator('.komu-text[data-id="detail"]')).toBeVisible();
+    await a.page.keyboard.press("ArrowLeft");
+    await expect(a.page.locator('.komu-text[data-id="detail"]')).toHaveCount(0);
+    await a.page.keyboard.press("ArrowDown");
+    await expect.poll(selected).toEqual(["lower"]);
+    await expect(toggle(a.page, "upper")).toHaveText(">");
     expect(await a.page.evaluate(() => [...(window as any).__komuboard.doc.getMap("objects").values()]
       .map((m: any) => [m.get("id"), m.get("x"), m.get("y")]))).toEqual(before);
   } finally { await a.close(); }
 });
+
+test("hover traversal folds the previous branch and reveals only the next level on return", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-hover-path"), { viewport: { width: 2200, height: 1300 } });
+  try {
+    await seed(a.page, [
+      { id: "first", x: 390, y: 160, runs: [{ text: "Primera" }], branchParent: "root", branchCollapsed: true },
+      { id: "first-detail", x: 650, y: 160, runs: [{ text: "Detalle uno" }], branchParent: "first" },
+      { id: "second", x: 390, y: 260, runs: [{ text: "Segunda" }], branchParent: "root", branchCollapsed: true },
+      { id: "second-detail", x: 650, y: 260, runs: [{ text: "Detalle dos" }], branchParent: "second" },
+    ]);
+    await toggle(a.page, "first").hover();
+    await expect(a.page.locator('.komu-text[data-id="first-detail"]')).toBeVisible();
+    await toggle(a.page, "second").hover();
+    await expect(a.page.locator('.komu-text[data-id="second-detail"]')).toBeVisible();
+    await expect(a.page.locator('.komu-text[data-id="first-detail"]')).toHaveCount(0);
+    await toggle(a.page).hover();
+    await expect(toggle(a.page)).toHaveText(">");
+    await a.page.mouse.move(20, 300);
+    await toggle(a.page).hover();
+    await expect(toggle(a.page)).toHaveText("<");
+    await expect(toggle(a.page, "first")).toHaveText(">");
+    await expect(toggle(a.page, "second")).toHaveText(">");
+  } finally { await a.close(); }
+});
+
+for (const [direction, dx, dy] of [["right", 450, 0], ["back", -250, 0], ["down", 0, 400]] as const) {
+  test(`dragging ${direction} disconnects the edge before release and undoes with the move`, async ({ browser }) => {
+    const a = await connectPeer(browser, uniqueRoom(`branch-detach-${direction}`), {
+      viewport: { width: 1800, height: 1100 },
+    });
+    try {
+      await seed(a.page, [
+        { id: "child", x: 390, y: 160, runs: [{ text: "Tema" }], branchParent: "root" },
+        { id: "sibling", x: 390, y: 230, runs: [{ text: "Otra rama" }], branchParent: "root" },
+      ]);
+      const before = await objJSON(a.page, "child");
+      const edge = a.page.locator('[data-branch-edge="root"]');
+      const originalPath = await edge.getAttribute("d");
+      const cal = await calibrate(a.page);
+      const box = (await a.page.locator('.komu-text[data-id="child"]').boundingBox())!;
+      const start = { x: box.x + 10 * cal.scale, y: box.y + box.height / 2 };
+      await a.page.mouse.move(start.x, start.y);
+      await a.page.mouse.down();
+      await a.page.mouse.move(start.x + dx * cal.scale, start.y + dy * cal.scale, { steps: 12 });
+      // The remaining edge must describe only the stationary sibling during the live drag.
+      const detachedPath = await edge.getAttribute("d");
+      expect(detachedPath).not.toBe(originalPath);
+      await a.page.mouse.move(start.x + (dx + 50) * cal.scale, start.y + (dy + 40) * cal.scale, { steps: 4 });
+      await expect(edge).toHaveAttribute("d", detachedPath!);
+      await a.page.mouse.up();
+      expect((await objJSON(a.page, "child"))?.branchParent).toBeUndefined();
+      await a.page.keyboard.press("Control+z");
+      expect(await objJSON(a.page, "child")).toMatchObject({ x: before!.x, y: before!.y, branchParent: "root" });
+    } finally { await a.close(); }
+  });
+}
 
 test("Ctrl+Enter appends children to existing folded branches and leaves the editor arrow keys intact", async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-append"));
@@ -490,8 +627,8 @@ test("contour spacing readjusts after editing and manual edge adjustment preserv
     const row = (await objJSON(a.page, "detail1"))!;
     const start = worldToScreen(cal, Number(row.x) + 20, Number(row.y) + 15);
     await a.page.mouse.move(start.x, start.y); await a.page.mouse.down();
-    await a.page.mouse.move(start.x + 250 * cal.scale, start.y, { steps: 12 }); await a.page.mouse.up();
-    expect(await objJSON(a.page, "detail1")).toMatchObject({ x: 900, branchParent: "parent" });
+    await a.page.mouse.move(start.x + 150 * cal.scale, start.y, { steps: 12 }); await a.page.mouse.up();
+    expect(await objJSON(a.page, "detail1")).toMatchObject({ x: 800, branchParent: "parent" });
     const after = await Promise.all(["root", "sibling", "parent"].map((id) => objJSON(a.page, id)));
     expect(after.map((r) => r!.x)).toEqual(original.map((r) => r!.x));
     expect(after[0]!.y).toBe(original[0]!.y);
