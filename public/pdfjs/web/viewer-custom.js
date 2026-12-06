@@ -2555,9 +2555,11 @@
     try {
       container.style.scrollBehavior = "auto";
       viewer.setBoardReaderVisible(true);
+      await viewer.pagesPromise;
+      if (serial !== state.boardRestoreSerial) return;
       app.pdfLinkService.setHash(hash.replace(/^#/, ""));
       await frame(); await frame();
-      const pageNumber = viewer.currentPageNumber;
+      const pageNumber = Math.min(Number(/^#?page=(\d+)/.exec(hash)[1]), app.pdfDocument.numPages);
       viewer.update(); app.forceRendering();
       if (viewer.getPageView(pageNumber - 1)?.renderingState !== 3) await new Promise((resolve, reject) => {
         const rendered = event => {
