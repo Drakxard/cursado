@@ -116,26 +116,36 @@ export function splitRunLines(runs: TextRun[]): TextRun[][] {
   return lines.filter((line) => runsToText(line).trim());
 }
 
-/** Sentence-ending periods become branch rows; decimals, URLs and list numbers stay intact. */
+/** Only sentence periods and explicit list items delimit rows; copied line wraps are spaces. */
 export function splitBranchRunLines(runs: TextRun[]): TextRun[][] {
   const text = runsToText(runs);
-  const separators = new Map<number, number>();
-  for (const match of text.matchAll(/\.[ \t]+(?=\S)/g)) {
-    const at = match.index!;
-    const before = text.slice(0, at);
-    if (/(?:^|\n)\s*\d+$/.test(before)) continue;
-    if (/\b(?:sr|sra|srta|dr|dra|prof|ing|lic|ud|uds|etc|ej|aprox)$/i.test(before)) continue;
-    separators.set(at + 1, match[0].length - 1);
+  const items = new Set<number>(), numberingDots = new Set<number>();
+  for (const match of text.matchAll(/(?:^|\r?\n)[ \t]*(?:\d+(?:\.\d+)*[.)]|[•●◦▪■‣⁃*+-])\s+/g)) {
+    const start = match.index! + match[0].search(/\S/);
+    items.add(start);
+    for (let at = start; at < match.index! + match[0].length; at++)
+      if (text[at] === ".") numberingDots.add(at);
+  }
+  // Typographic bullets also delimit inline lists, without treating hyphens in prose as bullets.
+  for (const match of text.matchAll(/(?:^|\s)[•●◦▪■‣⁃]\s+/g))
+    items.add(match.index! + match[0].search(/\S/));
+  const separators = new Map<number, { end: number; value: string }>();
+  for (const match of text.matchAll(/\s+/g)) {
+    const start = match.index!, end = start + match[0].length;
+    const before = text.slice(Math.max(0, start - 16), start - 1);
+    const period = text[start - 1] === "." && !numberingDots.has(start - 1) &&
+      !/\b(?:sr|sra|srta|dr|dra|prof|ing|lic|ud|uds|etc|ej|aprox)$/i.test(before);
+    separators.set(start, { end, value: start === 0 || end === text.length ? "" : period || items.has(end) ? "\n" : " " });
   }
   let offset = 0, skipUntil = 0;
   const normalized: TextRun[] = [];
   for (const run of runs) {
     let value = "";
     for (const char of run.text) {
-      const spaces = separators.get(offset);
-      if (spaces != null) {
-        value += "\n";
-        skipUntil = offset + spaces;
+      const separator = separators.get(offset);
+      if (separator) {
+        value += separator.value;
+        skipUntil = separator.end;
       }
       if (offset >= skipUntil) value += char;
       offset += char.length;

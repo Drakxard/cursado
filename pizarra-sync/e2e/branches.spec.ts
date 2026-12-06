@@ -160,7 +160,7 @@ test("images 1–4: immediate editor, independent rich rows, edge selector and r
   await expect(a.page.locator('[data-branch-edge="root"]')).toBeVisible();
   await a.page.screenshot({ path: testInfo.outputPath("initial-editor.png") });
   await editor(a.page).fill(
-    "Unidad 1: Probabilidad\nUnidad 2: Variables aleatorias\n\nUnidad 3: Características",
+    "Unidad 1: Probabilidad.\nUnidad 2: Variables aleatorias.\n\nUnidad 3: Características.",
   );
   await editor(a.page).press("Control+Enter");
   await expect.poll(async () => (await children(a.page)).length).toBe(3);
@@ -244,6 +244,48 @@ test("paste ignores source layout and periods create independent branch rows", a
   } finally {
     await a.close();
   }
+});
+
+test("copied line wraps join sentences; only periods, numbering and bullets create branch rows", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-wraps"), { clipboard: true });
+  try {
+    await seed(a.page);
+    await select(a.page);
+    await a.page.keyboard.press("Control+Enter");
+    const scenarios = [
+      {
+        html: '<div style="color:#123456;font-size:28px">Información adicional. <b>Se priorizará el modelo multiplicativo por sobre el aditivo.</b><div>Se</div><div>trabajará con el suavizado exponencial y por promedios móviles.</div><div>Para la estimación, se</div><div>pondrá énfasis en la predicción por sobre el pronóstico.</div></div>',
+        text: "Información adicional. Se priorizará el modelo multiplicativo por sobre el aditivo.\nSe\ntrabajará con el suavizado exponencial y por promedios móviles.\nPara la estimación, se\npondrá énfasis en la predicción por sobre el pronóstico.",
+        expected: ["Información adicional.", "Se priorizará el modelo multiplicativo por sobre el aditivo.", "Se trabajará con el suavizado exponencial y por promedios móviles.", "Para la estimación, se pondrá énfasis en la predicción por sobre el pronóstico."],
+      },
+      {
+        html: "",
+        text: "1. Primera\nlínea sin corte\n2) Segunda\nparte\n• Una viñeta\ncon continuación\n- Otra viñeta\nsin corte. Valor 3.14 y example.org permanecen completos.",
+        expected: ["1. Primera línea sin corte", "2) Segunda parte", "• Una viñeta con continuación", "- Otra viñeta sin corte.", "Valor 3.14 y example.org permanecen completos."],
+      },
+    ];
+    for (const scenario of scenarios) {
+      await a.page.evaluate(async ({ html, text }) => {
+        if (html) await navigator.clipboard.write([new ClipboardItem({
+          "text/html": new Blob([html], { type: "text/html" }),
+          "text/plain": new Blob([text], { type: "text/plain" }),
+        })]);
+        else await navigator.clipboard.writeText(text);
+      }, scenario);
+      await editor(a.page).press("Control+v");
+      await editor(a.page).press("Control+Enter");
+      const rows = await children(a.page);
+      expect(rows.map((row) => row.runs.map((run: any) => run.text).join(""))).toEqual(scenario.expected);
+      if (scenario.html) {
+        expect(rows[1].runs.some((run: any) => run.bold && run.color === "#123456")).toBe(true);
+        expect(rows[2].runs.every((run: any) => run.color === "#123456")).toBe(true);
+      }
+      await a.page.keyboard.press("Control+z");
+      expect(await children(a.page)).toHaveLength(0);
+      await toggle(a.page).click();
+    }
+    await editor(a.page).press("Escape");
+  } finally { await a.close(); }
 });
 
 test("existing branches compact and stay centered as subtrees fold, grow and lose rows", async ({ browser }) => {
@@ -505,7 +547,7 @@ test("two sessions share folds, branch modes and restored content after reload",
   await seed(a.page);
   await select(a.page);
   await a.page.keyboard.press("Control+Enter");
-  await editor(a.page).fill("Uno\nDos");
+  await editor(a.page).fill("Uno.\nDos.");
   await editor(a.page).press("Control+Enter");
   await expect.poll(async () => (await children(b.page)).length).toBe(2);
   await toggle(a.page).click();
