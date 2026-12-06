@@ -603,14 +603,18 @@ imageInput.accept = UPLOAD_IMAGE_TYPES.join(",");
 imageInput.multiple = true;
 imageInput.style.display = "none";
 document.body.appendChild(imageInput);
+let imagePickerBranch: ReturnType<BoardCanvas["branchInsertionTarget"]> = null;
 
 function openImagePicker(): void {
+  imagePickerBranch = canvas.branchInsertionTarget();
   imageInput.value = ""; // reset so re-picking the same file still fires "change"
   imageInput.click();
 }
 imageInput.addEventListener("change", () => {
   const files = imageInput.files ? [...imageInput.files] : [];
-  if (files.length) void placeImageFiles(files);
+  const branch = imagePickerBranch;
+  imagePickerBranch = null;
+  if (files.length) void placeImageFiles(files, undefined, branch);
 });
 
 /** Upload + place one or more image files. `atClient` is a drop point (viewport coords); without it
@@ -618,9 +622,11 @@ imageInput.addEventListener("change", () => {
 async function placeImageFiles(
   files: File[],
   atClient?: { clientX: number; clientY: number },
+  branch = canvas.branchInsertionTarget(),
 ): Promise<void> {
   const images = files.filter((f) => f.type.startsWith("image/"));
   if (!images.length) return;
+  if (branch) canvas.finishBranchInsertion(branch.parent);
   selectTool("select"); // images live in select mode (transform chrome) — switch before placing
   const rect = boardEl?.getBoundingClientRect();
   const base =
@@ -635,7 +641,7 @@ async function placeImageFiles(
       const at = base
         ? { clientX: base.clientX + placed * 28, clientY: base.clientY + placed * 28 }
         : undefined;
-      canvas.placeImage(upload, at);
+      canvas.placeImage(upload, at, branch);
       placed++;
     } catch (err) {
       showToast(err instanceof UploadError ? err.message : tr("toast.imageAddFailed"));
@@ -750,8 +756,21 @@ async function pasteFromClipboards(): Promise<void> {
 let pasteFallbackTimer = 0;
 window.addEventListener("paste", (e) => {
   window.clearTimeout(pasteFallbackTimer);
-  if (isTyping(e.target)) return; // a focused field / text editor owns the paste
+  const branch = canvas.branchInsertionTarget();
   const payload = parseClipboard(e.clipboardData?.getData("text/plain"));
+  const files = (e.clipboardData?.items ? [...e.clipboardData.items] : [])
+    .filter((it) => it.kind === "file" && it.type.startsWith("image/"))
+    .map((it) => it.getAsFile())
+    .filter((f): f is File => !!f);
+  if (branch && (payload || files.length)) {
+    e.preventDefault();
+    canvas.finishBranchInsertion(branch.parent);
+    selectTool("select");
+    if (payload) canvas.pasteExternal(payload.o, branch);
+    else void placeImageFiles(files, undefined, branch);
+    return;
+  }
+  if (isTyping(e.target)) return; // ordinary text is handled by the focused editor
   if (payload) {
     e.preventDefault();
     if (payload.n === lastCopyNonce) canvas.pasteSelection();
@@ -762,10 +781,6 @@ window.addEventListener("paste", (e) => {
     e.preventDefault();
     return;
   }
-  const files = (e.clipboardData?.items ? [...e.clipboardData.items] : [])
-    .filter((it) => it.kind === "file" && it.type.startsWith("image/"))
-    .map((it) => it.getAsFile())
-    .filter((f): f is File => !!f);
   if (files.length) {
     e.preventDefault();
     void placeImageFiles(files, canvas.pasteClientPosition());

@@ -467,11 +467,6 @@ export class BoardCanvas {
       awareness: opts.awareness,
       camera: () => ({ scale: this.stage.scaleX(), x: this.stage.x(), y: this.stage.y() }),
       canOpenLink: () => this.tool === 'select',
-      onBranchEditor: bounds => {
-        const view = this.viewport.worldViewport(), margin = 32/this.viewport.scale();
-        if (bounds.x < view.x+margin || bounds.y < view.y+margin || bounds.x+bounds.width > view.x+view.width-margin || bounds.y+bounds.height > view.y+view.height-margin)
-          this.viewport.zoomToFitBox(bounds,this.viewport.scale());
-      },
       onCameraSettled: () => {
         this.renderSelectionBoxes();
         this.renderRemoteSelections(true);
@@ -641,7 +636,9 @@ export class BoardCanvas {
   placeImage(
     upload: { key: string; width: number; height: number },
     atClient?: { clientX: number; clientY: number },
+    branch: ReturnType<TextLayer["branchInsertionTarget"]> = null,
   ): string {
+    if (branch) this.finishBranchInsertion(branch.parent);
     const scale = this.stage.scaleX() || 1;
     const rect = this.stage.container().getBoundingClientRect();
     // Fit within ~60% of the viewport (converted to world units), preserving aspect; never larger than
@@ -658,15 +655,18 @@ export class BoardCanvas {
       ? this.clientToWorld(atClient.clientX, atClient.clientY)
       : this.clientToWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
     const id = randomId("img");
-    addImage(this.opts.doc, {
-      id,
-      type: "image",
-      x: centre.x - w / 2,
-      y: centre.y - h / 2,
-      width: w,
-      height: h,
-      src: upload.key,
-      authorId: String(this.opts.awareness.clientID),
+    this.opts.doc.transact(() => {
+      addImage(this.opts.doc, {
+        id,
+        type: "image",
+        x: branch?.x ?? centre.x - w / 2,
+        y: branch?.y ?? centre.y - h / 2,
+        width: w,
+        height: h,
+        src: upload.key,
+        authorId: String(this.opts.awareness.clientID),
+      });
+      if (branch) this.textLayer.attachToBranch(id, branch.parent);
     });
     this.clearSelection();
     this.textLayer.selectText(id); // select the fresh image so it's ready to move/resize
@@ -2270,7 +2270,7 @@ export class BoardCanvas {
   /** Paste objects that came from the SYSTEM clipboard (another tab/room). Validates the untrusted
    *  payload to known object types, then clones them with fresh ids at the cursor. Returns
    *  true when a valid Komuboard payload was pasted (so the caller skips its in-memory fallback). */
-  pasteExternal(objs: unknown): boolean {
+  pasteExternal(objs: unknown, branch: ReturnType<TextLayer["branchInsertionTarget"]> = null): boolean {
     if (!Array.isArray(objs) || !objs.length) return false;
     const KNOWN = new Set(["stroke", "connector", "text", "stamp", "image"]);
     const valid = objs.filter(
@@ -2282,13 +2282,14 @@ export class BoardCanvas {
         typeof (o as { id?: unknown }).id === "string",
     );
     if (!valid.length) return false;
-    this.pasteAtCursor(valid.map(sanitizePastedShape));
+    if (branch) this.finishBranchInsertion(branch.parent);
+    this.pasteAtCursor(valid.map(sanitizePastedShape), branch);
     return true;
   }
 
   /** Clone `source` objects with fresh ids + an offset (a copied connector rebinds to its copied
    *  shapes via the id map), commit in one transaction, then select the new copies. */
-  private pasteObjects(source: BoardObject[], dx: number, dy = dx): void {
+  private pasteObjects(source: BoardObject[], dx: number, dy = dx, parent?: string): void {
     const author = String(this.opts.awareness.clientID);
     // Map every copied id → its new id FIRST, so a connector copied with its shapes rebinds to the copies.
     const idMap = new Map<string, string>();
@@ -2301,12 +2302,17 @@ export class BoardCanvas {
     );
     this.opts.doc.transact(() => {
       for (const c of clones) addObject(this.opts.doc, c);
+      if (parent) {
+        const ids = new Set(clones.map((obj) => obj.id));
+        for (const c of clones) if (c.type !== "connector" && (!c.branchParent || !ids.has(c.branchParent)))
+          this.textLayer.attachToBranch(c.id, parent);
+      }
     });
     // The transaction's observers re-rendered synchronously, so the new nodes now exist — select them.
     this.selectPasted(clones);
   }
 
-  private pasteAtCursor(source: BoardObject[]): void {
+  private pasteAtCursor(source: BoardObject[], branch: ReturnType<TextLayer["branchInsertionTarget"]> = null): void {
     let left = Infinity, top = Infinity;
     const include = (x: number, y: number): void => {
       if (!Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -2324,8 +2330,8 @@ export class BoardCanvas {
     if (!Number.isFinite(left) || !Number.isFinite(top)) return;
     const rect = this.stage.container().getBoundingClientRect();
     const cursor = this.pasteCursor ?? { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
-    const at = this.clientToWorld(cursor.clientX, cursor.clientY);
-    this.pasteObjects(source, at.x - left, at.y - top);
+    const at = branch ?? this.clientToWorld(cursor.clientX, cursor.clientY);
+    this.pasteObjects(source, at.x - left, at.y - top, branch?.parent);
   }
 
   /** Paste at the cursor, preserving the relative positions of copied objects. */
@@ -2347,6 +2353,14 @@ export class BoardCanvas {
 
   pasteClientPosition(): { clientX: number; clientY: number } | undefined {
     return this.pasteCursor ? { ...this.pasteCursor } : undefined;
+  }
+
+  branchInsertionTarget(): ReturnType<TextLayer["branchInsertionTarget"]> {
+    return this.textLayer.branchInsertionTarget();
+  }
+
+  finishBranchInsertion(parent: string): void {
+    if (this.textLayer.branchInsertionTarget()?.parent === parent) this.textLayer.commit();
   }
 
   /** Alt-drag support: duplicate the selection IN PLACE (zero offset, clipboard untouched) and select
