@@ -725,6 +725,11 @@ html.pdfjs-custom-presentation-preparing #viewerContainer {
   display: none !important;
 }
 
+/* Existing marks remain clickable after Escape returns to reading mode. */
+.annotationEditorLayer .highlightEditor.disabled .internal {
+  pointer-events: auto;
+}
+
 .pdfjs-custom-translate-button {
   background-image: none !important;
   color: var(--toolbar-icon-color, #374151);

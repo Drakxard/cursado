@@ -78,7 +78,7 @@ test('M highlights quietly; clicking an existing mark opens its menu and holding
   await page.keyboard.press('Escape')
   await expect.poll(() => mode(pdf)).toBe(0)
   assert.equal(await page.evaluate(() => window.closes), 0)
-  await mark.locator('.internal').click({ force: true })
+  await mark.locator('.internal').click()
   await expect(mark.locator('.editToolbar')).toBeVisible()
   await expect(frame.locator('#editorHighlightParamsToolbar')).toBeHidden()
 
