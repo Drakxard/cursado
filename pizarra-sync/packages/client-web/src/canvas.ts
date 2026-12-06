@@ -1,5 +1,6 @@
 import Konva from "konva";
 import { PenGesture } from "./pen-gesture";
+import { clipboardToText, runsToText } from "./text-runs";
 import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
 import {
@@ -2331,6 +2332,17 @@ export class BoardCanvas {
   pasteSelection(): void {
     if (!this.clipboard.length) return;
     this.pasteAtCursor(this.clipboard);
+  }
+
+  /** External rich text becomes an editable board object at the pointer. */
+  pasteText(html: string, text: string): boolean {
+    const content = clipboardToText(html, text);
+    if (!runsToText(content.runs).trim()) return false;
+    this.pasteAtCursor([{
+      id: randomId("tx"), type: "text", x: 0, y: 0, ...content,
+      authorId: String(this.opts.awareness.clientID),
+    }]);
+    return true;
   }
 
   pasteClientPosition(): { clientX: number; clientY: number } | undefined {

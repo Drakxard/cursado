@@ -50,6 +50,9 @@ export interface StrokeObject extends BranchNode {
 export interface TextRun {
   /** Run text. A newline (\n) begins a new line within the box. */
   text: string;
+  /** Inline size relative to the box font; scales with the box and camera. */
+  fontScale?: number;
+  fontFamily?: string;
   bold?: boolean;
   italic?: boolean;
   underline?: boolean;
@@ -1019,6 +1022,8 @@ function readText(m: Y.Map<unknown>): TextObject | null {
     const rec = r as Record<string, unknown>;
     if (typeof rec.text !== "string") continue;
     const run: TextRun = { text: rec.text };
+    if (typeof rec.fontScale === "number" && Number.isFinite(rec.fontScale) && rec.fontScale > 0 && rec.fontScale <= 100) run.fontScale = rec.fontScale;
+    if (typeof rec.fontFamily === "string" && rec.fontFamily.length <= 200) run.fontFamily = rec.fontFamily;
     if (rec.bold === true) run.bold = true;
     if (rec.italic === true) run.italic = true;
     if (rec.underline === true) run.underline = true;

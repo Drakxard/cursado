@@ -62,7 +62,7 @@ test("copy writes a tagged clipboard payload; a paste event recreates the object
   expect(ids).toContain("s1"); // original intact
   expect(ids.some((i) => i !== "s1" && i !== "ext1")).toBe(true); // clone got a fresh id, not "ext1"
 
-  // A non-Komuboard clipboard string must NOT create objects.
+  // External text creates an editable text object instead of duplicating the copied sticky.
   await a.page.evaluate(() => {
     const dt = new DataTransfer();
     dt.setData("text/plain", "just some text");
@@ -70,7 +70,53 @@ test("copy writes a tagged clipboard payload; a paste event recreates the object
       new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }),
     );
   });
-  await a.page.waitForTimeout(300);
-  expect((await objectIds(a.page)).length).toBe(before + 1); // unchanged
+  await expect.poll(async () => (await objectIds(a.page)).length).toBe(before + 2);
+  const pastedText = await a.page.evaluate(() => [...(window as any).__komuboard.doc.getMap("objects").values()]
+    .map((map: any) => map.toJSON()).find((obj: any) => obj.runs?.some((run: any) => run.text === "just some text")));
+  expect(pastedText.type).toBe("text");
+  expect(pastedText.bg).toBeUndefined();
   await a.close();
+});
+
+test("Ctrl+V imports rich text with color, mixed sizes and fonts, and keeps it editable at any zoom", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("rich-clipboard"), { clipboard: true });
+  try {
+    await a.page.mouse.move(450, 300);
+    await a.page.evaluate(async () => {
+      await navigator.clipboard.write([new ClipboardItem({
+        "text/html": new Blob(['<div style="width:12px;text-align:center;font-family:Georgia;font-size:24pt;color:#123456"><b>Título</b><br><span style="font-family:Arial;font-size:16px;color:red"><i>Detalle</i></span><br><a href="https://example.org">Enlace</a></div>'], { type: "text/html" }),
+        "text/plain": new Blob(["Título\nDetalle\nEnlace"], { type: "text/plain" }),
+      })]);
+    });
+    await a.page.keyboard.press("Control+v");
+    await expect.poll(async () => (await objectIds(a.page)).length).toBe(1);
+    const id = (await objectIds(a.page))[0]!;
+    const read = () => a.page.evaluate((id) => (window as any).__komuboard.doc.getMap("objects").get(id).toJSON(), id);
+    const obj = await read();
+    expect(obj.type).toBe("text");
+    expect(obj.fontSize).toBe(32); // 24pt = 32 CSS pixels in world coordinates.
+    expect(obj.fontFamily).toBe("Georgia");
+    expect(obj.align).toBe("center");
+    expect(obj.width).toBeUndefined();
+    expect(obj.runs.find((run: any) => run.text.includes("Título"))).toMatchObject({ bold: true, color: "#123456" });
+    expect(obj.runs.find((run: any) => run.text.includes("Detalle"))).toMatchObject({ fontScale: .5, fontFamily: "Arial", italic: true, color: "#ff0000" });
+    const box = a.page.locator(`.komu-text[data-id="${id}"]`);
+    const sizes = () => box.evaluate((el) => [...el.querySelectorAll("span")].filter((span) => /^(Título|Detalle)$/.test(span.textContent!))
+      .map((span) => parseFloat(getComputedStyle(span).fontSize)));
+    expect(await sizes()).toEqual([32, 16]);
+    await a.page.keyboard.press("Control+z");
+    await expect.poll(async () => (await objectIds(a.page)).length).toBe(0);
+    await a.page.keyboard.press("Control+Shift+z");
+    await expect(box).toBeVisible();
+    expect(await sizes()).toEqual([32, 16]);
+    await a.page.evaluate(() => (window as any).__komuboard.canvas.viewport.zoomTo(.5));
+    await expect(a.page.locator(".text-layer")).not.toHaveAttribute("data-camera-motion");
+    await expect.poll(sizes).toEqual([16, 8]);
+    const rect = (await box.boundingBox())!;
+    await a.page.mouse.dblclick(rect.x + rect.width / 2, rect.y + 5);
+    const editor = a.page.locator('.komu-text-editor[contenteditable="true"]');
+    await expect(editor).toBeFocused();
+    await editor.press("Control+Enter");
+    expect((await read()).runs.find((run: any) => run.text.includes("Detalle"))).toMatchObject({ fontScale: .5, color: "#ff0000" });
+  } finally { await a.close(); }
 });

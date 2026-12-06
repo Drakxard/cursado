@@ -2395,7 +2395,7 @@ export class TextLayer {
       const data = event.clipboardData;
       if (!data || (!data.types.includes("text/html") && !data.types.includes("text/plain"))) return;
       event.preventDefault();
-      const runs = clipboardToRuns(data.getData("text/html"), data.getData("text/plain"));
+      const runs = clipboardToRuns(data.getData("text/html"), data.getData("text/plain"), this.edit?.fontSize ?? session.fontSize);
       const isBranch = session.branchParent || (session.id && this.branches.index.parents.has(session.id));
       const rows = isBranch ? splitBranchRunLines(runs) : [runs];
       const html = rows.map(runsToHtml).join("<br>");

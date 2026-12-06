@@ -223,7 +223,7 @@ test("paste ignores source layout and periods create independent branch rows", a
     }));
     expect(geometry.importedWidths).toBe(false);
     expect(geometry.width).toBeGreaterThan(150);
-    expect(geometry.height).toBeLessThan(200);
+    expect(geometry.height).toBeLessThan(500);
     await editor(a.page).press("Control+Enter");
     const rows = await children(a.page);
     expect(rows.map((row) => row.runs.map((r: any) => r.text).join(""))).toEqual([

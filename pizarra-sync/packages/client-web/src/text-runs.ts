@@ -2,14 +2,14 @@
 // DOM the editor manipulates. Pure + framework-free so it's straightforward to reason about/test.
 //
 // The stored model is intentionally flat: each run is a span of text plus optional marks
-// (bold/italic/underline/strike/color/highlight/link). Block-level props (font, size, alignment)
-// live on the TextObject, not the runs. Newlines live as "\n" inside run text and render as <br>.
+// (bold/italic/underline/strike/color/highlight/link and inline fonts). The base font, size and
+// alignment live on the TextObject. Newlines live as "\n" inside run text and render as <br>.
 //
 // Marks are applied in the editor with document.execCommand (with styleWithCSS), which emits inline
 // <span style> / <b> / <a> etc.; elementToRuns() flattens whatever the browser produced back into
 // runs by resolving each text node's effective marks from its ancestors.
 
-import type { TextRun } from "@komuboard/shared";
+import { DEFAULT_TEXT_SIZE, DEFAULT_TEXT_FONT, type TextRun, type TextAlign } from "@komuboard/shared";
 
 type Marks = Omit<TextRun, "text">;
 
@@ -39,7 +39,14 @@ export function colorToHex(c: string): string {
         .padStart(2, "0");
     return ("#" + hex(r) + hex(g) + hex(b)).toLowerCase();
   }
-  return s.toLowerCase(); // a named colour — store as-is (the toolbar only emits hex)
+  if (typeof document !== "undefined" && CSS.supports("color", s)) {
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (ctx) {
+      ctx.fillStyle = s;
+      if (ctx.fillStyle !== s) return colorToHex(ctx.fillStyle);
+    }
+  }
+  return "";
 }
 
 /** A colour safe to interpolate into a `style="…"` attribute we then set via innerHTML: strictly
@@ -63,6 +70,10 @@ export function safeHref(raw: string): string {
 function runToHtml(run: TextRun): string {
   let html = escapeHtml(run.text).replace(/\n/g, "<br>");
   const styles: string[] = [];
+  if (run.fontScale && Number.isFinite(run.fontScale) && run.fontScale > 0 && run.fontScale <= 100)
+    styles.push(`font-size:${run.fontScale}em`);
+  if (run.fontFamily && /^[\p{L}\p{N}\s,'"_-]{1,200}$/u.test(run.fontFamily))
+    styles.push(`font-family:${run.fontFamily}`);
   if (run.bold) styles.push("font-weight:700");
   if (run.italic) styles.push("font-style:italic");
   const deco: string[] = [];
@@ -73,7 +84,7 @@ function runToHtml(run: TextRun): string {
   if (color) styles.push("color:" + color);
   const highlight = run.highlight && safeColor(run.highlight);
   if (highlight) styles.push("background-color:" + highlight);
-  if (styles.length) html = `<span style="${styles.join(";")}">${html}</span>`;
+  if (styles.length) html = `<span style="${escapeAttr(styles.join(";"))}">${html}</span>`;
   if (run.link) {
     const href = safeHref(run.link);
     if (href) html = `<a href="${escapeAttr(href)}" rel="noopener noreferrer">${html}</a>`;
@@ -135,12 +146,32 @@ export function splitBranchRunLines(runs: TextRun[]): TextRun[][] {
 }
 
 /** Import only supported text formatting, never the source page's widths, layout or active DOM. */
-export function clipboardToRuns(html: string, text: string): TextRun[] {
+export function clipboardToRuns(html: string, text: string, baseFontSize = DEFAULT_TEXT_SIZE): TextRun[] {
   if (!html) return [{ text: text.replace(/\r\n?/g, "\n") }];
   const parsed = new DOMParser().parseFromString(html, "text/html");
   parsed.querySelectorAll("script,style,iframe,object,embed,noscript,template").forEach((el) => el.remove());
-  const runs = elementToRuns(parsed.body);
+  const runs = elementToRuns(parsed.body, baseFontSize);
   return runsToText(runs).trim() ? runs : [{ text: text.replace(/\r\n?/g, "\n") }];
+}
+
+/** A new board text uses the first span's font as its base; other spans keep their relative sizes. */
+export function clipboardToText(html: string, text: string): { runs: TextRun[]; fontSize: number; fontFamily: string; align: TextAlign } {
+  const runs = clipboardToRuns(html, text);
+  const first = runs.find((run) => run.text.trim());
+  const factor = first?.fontScale ?? 1;
+  const fontFamily = first?.fontFamily ?? DEFAULT_TEXT_FONT;
+  const fontSize = DEFAULT_TEXT_SIZE * factor;
+  for (const run of runs) {
+    const ratio = (run.fontScale ?? 1) / factor;
+    if (Math.abs(ratio - 1) < .0001) delete run.fontScale;
+    else run.fontScale = ratio;
+    if (run.fontFamily === fontFamily) delete run.fontFamily;
+  }
+  const parsed = html ? new DOMParser().parseFromString(html, "text/html") : null;
+  const alignment = parsed?.body.querySelector<HTMLElement>('[style*="text-align"], [align]');
+  const value = alignment?.style.textAlign || alignment?.getAttribute("align");
+  const align = value === "center" || value === "right" ? value : "left";
+  return { runs, fontSize, fontFamily, align };
 }
 
 const BULLET = "• ";
@@ -214,6 +245,7 @@ export function setMarkAllRuns(
 
 function sameMarks(a: Marks, b: Marks): boolean {
   return (
+    (a.fontScale ?? 1) === (b.fontScale ?? 1) && (a.fontFamily ?? "") === (b.fontFamily ?? "") &&
     !!a.bold === !!b.bold &&
     !!a.italic === !!b.italic &&
     !!a.underline === !!b.underline &&
@@ -237,7 +269,7 @@ function hasDecoration(el: HTMLElement, kind: string): boolean {
   return d.includes(kind);
 }
 
-function walk(node: Node, marks: Marks, runs: TextRun[]): void {
+function walk(node: Node, marks: Marks, runs: TextRun[], baseFontSize: number): void {
   for (const child of Array.from(node.childNodes)) {
     if (child.nodeType === Node.TEXT_NODE) {
       pushText(runs, child.nodeValue ?? "", marks);
@@ -257,6 +289,17 @@ function walk(node: Node, marks: Marks, runs: TextRun[]): void {
       if (last && !last.text.endsWith("\n")) pushText(runs, "\n", marks);
     }
     const m: Marks = { ...marks };
+    const size = el.style.fontSize;
+    if (size) {
+      const match = size.match(/^([\d.]+)(px|pt|em|rem|%)$/);
+      if (match) {
+        const n = Number(match[1]), unit = match[2];
+        const inherited = (marks.fontScale ?? 1) * baseFontSize;
+        const px = unit === "px" ? n : unit === "pt" ? n * 4 / 3 : unit === "rem" ? n * 16 : unit === "%" ? inherited * n / 100 : inherited * n;
+        if (px > 0 && px / baseFontSize <= 100) m.fontScale = px / baseFontSize;
+      }
+    }
+    if (el.style.fontFamily) m.fontFamily = el.style.fontFamily;
     if (tag === "LI") {
       const list = el.parentElement;
       if (list?.tagName === "OL") {
@@ -284,7 +327,7 @@ function walk(node: Node, marks: Marks, runs: TextRun[]): void {
       const href = el.getAttribute("href");
       if (href) m.link = href;
     }
-    walk(el, m, runs);
+    walk(el, m, runs, baseFontSize);
     if (tag === "LI" || tag === "OL" || tag === "UL") {
       const last = runs[runs.length - 1];
       if (last && !last.text.endsWith("\n")) pushText(runs, "\n", marks);
@@ -293,9 +336,9 @@ function walk(node: Node, marks: Marks, runs: TextRun[]): void {
 }
 
 /** Serialize a contenteditable element's content into flat styled runs. */
-export function elementToRuns(root: HTMLElement): TextRun[] {
+export function elementToRuns(root: HTMLElement, baseFontSize = parseFloat(root.style.fontSize) || DEFAULT_TEXT_SIZE): TextRun[] {
   const runs: TextRun[] = [];
-  walk(root, {}, runs);
+  walk(root, {}, runs, baseFontSize);
   // Trim a single trailing newline the browser often leaves (e.g. a final empty <div>).
   const last = runs[runs.length - 1];
   if (last && last.text.endsWith("\n")) {

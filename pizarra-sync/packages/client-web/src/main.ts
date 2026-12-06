@@ -718,6 +718,14 @@ async function pasteFromClipboards(): Promise<void> {
   try {
     if (navigator.clipboard?.read) {
       const items = await navigator.clipboard.read();
+      let html = "", text = "";
+      for (const item of items) {
+        if (item.types.includes("text/html")) html = await (await item.getType("text/html")).text();
+        if (item.types.includes("text/plain")) text = await (await item.getType("text/plain")).text();
+      }
+      const payload = parseClipboard(text);
+      if (payload && canvas.pasteExternal(payload.o)) return;
+      if (!payload && canvas.pasteText(html, text)) return;
       for (const item of items) {
         const type = item.types.find((type) => type.startsWith("image/"));
         if (type) {
@@ -731,15 +739,14 @@ async function pasteFromClipboards(): Promise<void> {
     const text = await navigator.clipboard?.readText?.();
     const payload = parseClipboard(text);
     if (payload && canvas.pasteExternal(payload.o)) return;
-    if (text) return; // External text must not paste an old in-app selection.
+    if (text) { canvas.pasteText("", text); return; }
   } catch {
     /* clipboard read blocked → in-app fallback */
   }
   canvas.pasteSelection();
 }
 
-// Native paste owns both same-tab and cross-tab objects, as well as external images.
-// External plain text is never hijacked into pasting our objects.
+// Native paste owns board objects, editable external text and images.
 let pasteFallbackTimer = 0;
 window.addEventListener("paste", (e) => {
   window.clearTimeout(pasteFallbackTimer);
@@ -749,6 +756,10 @@ window.addEventListener("paste", (e) => {
     e.preventDefault();
     if (payload.n === lastCopyNonce) canvas.pasteSelection();
     else canvas.pasteExternal(payload.o);
+    return;
+  }
+  if (canvas.pasteText(e.clipboardData?.getData("text/html") ?? "", e.clipboardData?.getData("text/plain") ?? "")) {
+    e.preventDefault();
     return;
   }
   const files = (e.clipboardData?.items ? [...e.clipboardData.items] : [])
