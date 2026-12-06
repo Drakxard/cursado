@@ -39,7 +39,12 @@ test('actual library bridge forwards current visibility, including early hide, a
     if(path==='/bridge')return route.fulfill({contentType:'text/html',body:'<div id="root"></div><script type="module" src="/bridge.js"></script>'})
     if(path==='/bridge.js')return route.fulfill({contentType:'text/javascript',body:bundle.outputFiles[0].text})
     if(path==='/viewer')return route.fulfill({contentType:'text/html',body:`<body><script>
-      addEventListener('message',e=>{if(e.origin===location.origin&&e.source===parent&&e.data.type==='board-reader:visibility')document.body.dataset.visible=String(e.data.visible)});
+      addEventListener('message',e=>{if(e.origin!==location.origin||e.source!==parent)return;
+        if(e.data.type==='board-reader:visibility')document.body.dataset.visible=String(e.data.visible);
+        if(e.data.type==='restoreViewerReadingPosition'){window.restore=e.data;document.body.dataset.restore=e.data.hash}
+        if(e.data.type==='board-reader:node-context')document.body.dataset.node=e.data.nodeId||'';
+      });
+      window.finishRestore=()=>parent.postMessage({type:'viewerReadingPositionRestored',requestId:window.restore.requestId},location.origin);
       parent.postMessage({type:'board-reader:ready'},location.origin);
     </script></body>`})
     return route.fulfill({status:404,body:''})
@@ -58,4 +63,17 @@ test('actual library bridge forwards current visibility, including early hide, a
   await page.evaluate(()=>window.change(false))
   await expect(viewer.locator('body')).toHaveAttribute('data-visible','false')
   assert.deepEqual(errors,[])
+  await page.evaluate(()=>{
+    window.rendered=[];addEventListener('message',e=>{if(e.data.type==='board-library:reader-rendered')window.rendered.push(e.data)});
+    document.querySelector('#bridge').contentWindow.postMessage({type:'board-library:reader-open',session:'test',boardId:'board',nodeId:'topic-a',pdfId:'source',canPin:true,positionPinned:true,readingPosition:'#page=3&zoom=125,0,50',requestId:'restore-a'},location.origin);
+  })
+  await expect(viewer.locator('body')).toHaveAttribute('data-restore','#page=3&zoom=125,0,50')
+  await expect(viewer.locator('body')).toHaveAttribute('data-node','topic-a')
+  await viewer.locator('body').evaluate(async()=>{
+    parent.postMessage({type:'viewerPageRendered'},location.origin);
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  })
+  assert.equal(await page.evaluate(()=>window.rendered.length),0,'initial page rendering must not reveal an unrestored PDF')
+  await viewer.locator('body').evaluate(()=>window.finishRestore())
+  await expect.poll(()=>page.evaluate(()=>window.rendered.map(e=>e.requestId))).toEqual(['restore-a'])
 })

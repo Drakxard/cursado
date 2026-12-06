@@ -24,6 +24,8 @@ export interface BranchNode {
   branchEnabled?: boolean;
   branchCollapsed?: boolean;
   branchParent?: string;
+  /** Source PDF and reading position belonging to this topic, independently of other nodes. */
+  branchPdfPosition?: { pdfId: string; hash: string };
   branchMode?: "block" | "implication";
   /** Horizontal clearance added by layout, separate from the user's placement. */
   branchAutoShift?: number;
@@ -422,6 +424,11 @@ export function cloneObject(
     const parent = idMap?.get(obj.branchParent);
     if (parent) obj.branchParent = parent;
     else delete obj.branchParent;
+  }
+  if (obj.branchPdfPosition) {
+    const pdfId = idMap?.get(obj.branchPdfPosition.pdfId);
+    if (pdfId) obj.branchPdfPosition = { ...obj.branchPdfPosition, pdfId };
+    else delete obj.branchPdfPosition;
   }
   if (obj.type === "stroke") {
     return {
@@ -903,6 +910,10 @@ export function readObject(m: Y.Map<unknown>): BoardObject | null {
   const parent = m.get("branchParent"), mode = m.get("branchMode");
   if (typeof parent === "string" && parent && parent !== m.get("id")) obj.branchParent = parent;
   if (mode === "block" || mode === "implication") obj.branchMode = mode;
+  const position = m.get("branchPdfPosition") as BranchNode["branchPdfPosition"];
+  if (position && typeof position.pdfId === "string" && position.pdfId.length <= 160 &&
+    typeof position.hash === "string" && position.hash.length <= 512 && /^#?page=[1-9]\d*&zoom=/.test(position.hash))
+    obj.branchPdfPosition = { pdfId: position.pdfId, hash: position.hash };
   return obj;
 }
 
@@ -912,6 +923,7 @@ function writeBranchFields(m: Y.Map<unknown>, obj: BranchNode): void {
   if (obj.branchParent) m.set("branchParent", obj.branchParent);
   if (obj.branchMode) m.set("branchMode", obj.branchMode);
   if (obj.branchAutoShift) m.set("branchAutoShift", obj.branchAutoShift);
+  if (obj.branchPdfPosition) m.set("branchPdfPosition", obj.branchPdfPosition);
 }
 
 function readObjectByType(m: Y.Map<unknown>): BoardObject | null {

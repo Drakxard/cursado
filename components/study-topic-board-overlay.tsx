@@ -21,6 +21,7 @@ export type StudyTopicBoardProps = {
 }
 type Destination = Pick<StudyTopicBoardProps, 'boardId' | 'name' | 'pdfReferences' | 'cooperationSubjectId' | 'cooperationWeekNumber'>
 type Pin = { id: string; reference: BoardPdfReference }
+type ReaderContext = { nodeId?: string; pdfId?: string; readingPosition?: string; positionPinned?: boolean; canPin?: boolean }
 const pdfKey = (reference: BoardPdfReference) => reference.sharedPdf?.hash || `${reference.subjectId}:${reference.materialId}:${reference.workspaceFileId}`
 
 export function StudyTopicBoardOverlay(props: StudyTopicBoardProps) {
@@ -96,6 +97,7 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
   const diagramImport = useRef<{ id: string; resolve: () => void; reject: (error: Error) => void } | null>(null)
   const [readerLoading, setReaderLoading] = useState(false)
   const loadedReader = useRef<string | null>(null)
+  const readerContext = useRef<ReaderContext>({}), readerRequest = useRef('')
   const files = useRef<HTMLInputElement>(null), saveQueue = useRef<Promise<unknown>>(Promise.resolve()), positions = useRef(new Map<string, string>())
   const saveError = useRef<unknown>(null)
   const dirtyRevision = useRef(0), persistedRevision = useRef(0)
@@ -152,10 +154,19 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
     if (!live.current.reader || !live.current.pins.some(pin => pdfKey(pin.reference) === pdfKey(live.current.reader!))) setReader(null)
     focusBoard()
   }
-  const openReader = (value: BoardPdfReference) => { if (!live.current.reader || pdfKey(live.current.reader) !== pdfKey(value)) loadedReader.current = null; setReaderLoading(loadedReader.current !== pdfKey(value)); live.current.reader = value; live.current.readerVisible = true; setReader(value); setReaderVisible(true); setMenu(false) }
-  const togglePdf = () => {
+  const openReader = (value: BoardPdfReference, context: ReaderContext = {}) => {
+    if (!live.current.reader || pdfKey(live.current.reader) !== pdfKey(value)) loadedReader.current = null
+    readerContext.current = { nodeId: context.nodeId, pdfId: context.pdfId, readingPosition: context.readingPosition, positionPinned: !!context.positionPinned, canPin: !!context.canPin }; readerRequest.current = crypto.randomUUID()
+    setReaderLoading(loadedReader.current !== pdfKey(value) || !!context.readingPosition)
+    live.current.reader = value; live.current.readerVisible = true; setReader(value); setReaderVisible(true); setMenu(false)
+    if (loadedReader.current === pdfKey(value)) readerFrame.current?.contentWindow?.postMessage({
+      type: 'board-library:reader-open', session, boardId, requestId: readerRequest.current, ...readerContext.current,
+    }, location.origin)
+  }
+  const togglePdf = (context?: ReaderContext & { reference?: unknown }) => {
     if (live.current.readerVisible) closeReader()
-    else { const pin = live.current.pins.at(-1); if (pin) openReader(pin.reference) }
+    else if (context) { const reference = boardPdfReference(context.reference); if (reference) openReader(reference, context) }
+    else send('request-pdf-context')
   }
   const close = (action: () => void = onClose) => { if (!ready) { action(); return }; pendingClose.current = action; setClosing(true); send('close') }
   const navigate = (reference: BoardLinkReference) => {
@@ -229,7 +240,11 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
           if (!live.current.readerVisible && live.current.reader && !valid.some((pin: Pin) => pdfKey(pin.reference) === pdfKey(live.current.reader!))) setReader(null)
         }
         if (data.type === 'study-board:pin' && typeof data.id === 'string') send('pin', { id: data.id })
-        if (data.type === 'study-board:toggle-pdf') togglePdf()
+        if (data.type === 'study-board:toggle-pdf') togglePdf(data)
+        if (data.type === 'study-board:pdf-position-updated' && data.nodeId === readerContext.current.nodeId && data.pdfId === readerContext.current.pdfId) {
+          readerContext.current = { ...readerContext.current, positionPinned: !!data.positionPinned, readingPosition: data.readingPosition }
+          readerFrame.current?.contentWindow?.postMessage({ type: 'board-library:reader-context', session, boardId, ...readerContext.current }, location.origin)
+        }
         if (data.type === 'study-board:open-pinned') { const pin = live.current.pins.at(-1); if (pin) openReader(pin.reference) }
         if (data.type === 'study-board:menu') { positionAddMenu(); setMenu(value => !value) }
         if (data.type === 'study-board:files') send('import-files', { files: data.files })
@@ -250,9 +265,14 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
         if (reference) navigate(reference)
       }
       if (data.type === 'board-library:ready') {
-        event.source?.postMessage({ type: 'board-library:init', session, boardId, rootHandle, reference: isReader ? live.current.reader : null, readerVisible: live.current.readerVisible, readingPosition: isReader ? positions.current.get(pdfKey(live.current.reader!)) : undefined }, { targetOrigin: location.origin })
+        event.source?.postMessage({ type: 'board-library:init', session, boardId, rootHandle, reference: isReader ? live.current.reader : null, readerVisible: live.current.readerVisible,
+          ...(isReader ? { ...readerContext.current, requestId: readerRequest.current, readingPosition: readerContext.current.readingPosition || positions.current.get(pdfKey(live.current.reader!)) } : {}) }, { targetOrigin: location.origin })
+      }
+      if (isReader && data.type === 'board-library:pin-position' && data.nodeId === readerContext.current.nodeId && data.pdfId === readerContext.current.pdfId && readerContext.current.canPin) {
+        send('pin-reading-position', { nodeId: data.nodeId, pdfId: data.pdfId, hash: data.hash, pinned: !readerContext.current.positionPinned })
       }
       if (isReader && ['board-library:reader-rendered', 'board-library:reader-error'].includes(data.type)) {
+        if (data.requestId && data.requestId !== readerRequest.current) return
         if (live.current.reader && data.type === 'board-library:reader-rendered') loadedReader.current = pdfKey(live.current.reader)
         setReaderLoading(false); send('open-finished')
       }

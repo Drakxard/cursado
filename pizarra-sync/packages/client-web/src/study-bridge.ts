@@ -131,6 +131,35 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
     })})
   }
   const uploaded = new Map<string, Promise<string>>()
+  const pinPdf = (id: string, pinned: boolean) => doc.transact(() => {
+    for (const [key, map] of objectsMap(doc)) {
+      const study = map.get('study') as StudyAttachment | undefined
+      if (study?.kind === 'pdf' && (key === id || (pinned && study.pinned)))
+        map.set('study', { ...study, pinned: key === id ? pinned : false })
+    }
+  })
+  const openContextPdf = () => {
+    const objects = objectsMap(doc), index = canvas.textLayer.branches.index
+    const selected = canvas.textLayer.selectedIds()
+    const nodeId = selected.length === 1 && (index.parents.has(selected[0]!) || index.enabled.has(selected[0]!)) ? selected[0] : undefined
+    const node = nodeId ? objects.get(nodeId) : undefined
+    const position = node?.get('branchPdfPosition') as { pdfId: string; hash: string } | undefined
+    const isPdf = (id?: string) => id && (objects.get(id)?.get('study') as StudyAttachment | undefined)?.kind === 'pdf'
+    let pdfId = position && isPdf(position.pdfId) ? position.pdfId : undefined
+    if (nodeId && !pdfId) {
+      let root = nodeId
+      while (index.parents.has(root)) root = index.parents.get(root)!
+      const pdfs = [root, ...index.descendants(root)].filter(id => isPdf(id))
+      pdfId = pdfs.find(id => (objects.get(id)?.get('study') as StudyAttachment)?.pinned) ?? pdfs[0]
+    }
+    pdfId ??= [...objects].find(([, map]) => { const study = map.get('study') as StudyAttachment | undefined; return study?.kind === 'pdf' && study.pinned })?.[0]
+    if (!pdfId) return
+    const study = objects.get(pdfId)!.get('study') as StudyAttachment
+    if (nodeId && !study.pinned) pinPdf(pdfId, true)
+    send('toggle-pdf', { reference: study.reference, nodeId, pdfId,
+      readingPosition: position?.pdfId === pdfId ? position.hash : undefined,
+      positionPinned: position?.pdfId === pdfId, canPin: !!node && node.get('locked') !== true })
+  }
   let imageIndex = 0, imageCount = 0, uploadFailure: UploadError | null = null
   async function uploadLegacy(item: any, data?: string) {
     if (!data) throw new Error(`Falta el archivo ${item.name || item.assetId}`)
@@ -263,6 +292,17 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
         for (const node of objectsMap(doc).values()) { const old = node.get('study') as any; if (old?.kind === 'pdf' && old.pinned) node.set('study', { ...old, pinned: false }) }
         map!.set('study', { ...study, pinned: !study.pinned })
       })
+    }
+    if (data.type === 'study-board:request-pdf-context') openContextPdf()
+    if (data.type === 'study-board:pin-reading-position') {
+      const node = objectsMap(doc).get(data.nodeId), pdf = objectsMap(doc).get(data.pdfId)
+      if (node && node.get('locked') !== true && (pdf?.get('study') as StudyAttachment | undefined)?.kind === 'pdf') {
+        if (data.pinned === false) node.delete('branchPdfPosition')
+        else if (typeof data.hash === 'string' && data.hash.length <= 512 && /^#?page=[1-9]\d*&zoom=/.test(data.hash))
+          node.set('branchPdfPosition', { pdfId: data.pdfId, hash: data.hash })
+        const position = node.get('branchPdfPosition') as { pdfId: string; hash: string } | undefined
+        send('pdf-position-updated', { nodeId: data.nodeId, pdfId: data.pdfId, positionPinned: position?.pdfId === data.pdfId, readingPosition: position?.hash })
+      }
     }
     if (data.type === 'study-board:insert' && initialized) {
       const at = atCenter(); const value = data.object
@@ -410,7 +450,7 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
   })
   onDocument('keydown', event => {
     if ((event.target as Element)?.closest('input,textarea,select,[contenteditable],[role="textbox"]') || event.repeat || event.isComposing) return
-    if (event.key === '<' && !event.ctrlKey && !event.altKey && !event.metaKey) { event.preventDefault(); event.stopImmediatePropagation(); send('toggle-pdf') }
+    if (event.key === '<' && !event.ctrlKey && !event.altKey && !event.metaKey) { event.preventDefault(); event.stopImmediatePropagation(); openContextPdf() }
   }, true)
   const board = document.getElementById('board')!
   onBoard('dragover', event => {

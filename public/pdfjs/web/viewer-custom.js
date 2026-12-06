@@ -2515,6 +2515,68 @@
     });
   }
 
+  function updateNodePositionButton(context = state.boardNodeContext) {
+    state.boardNodeContext = context;
+    const button = document.getElementById("boardNodePositionButton");
+    if (!button) return;
+    button.hidden = !context?.nodeId || !context?.pdfId;
+    button.disabled = !context?.canPin;
+    button.classList.toggle("toggled", !!context?.positionPinned);
+    button.setAttribute("aria-pressed", String(!!context?.positionPinned));
+    button.title = context?.positionPinned ? "Quitar posición fijada de este nodo" : "Fijar esta posición para este nodo";
+    button.setAttribute("aria-label", button.title);
+  }
+
+  function createNodePositionButton() {
+    if (!state.query?.boardReader || document.getElementById("boardNodePositionButton")) return;
+    const button = document.createElement("button");
+    button.id = "boardNodePositionButton";
+    button.type = "button";
+    button.className = "toolbarButton pdfjs-node-position-button";
+    button.hidden = true;
+    button.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 3 5 5-4 1-3 5-1 4-7-7 4-1 5-3zM9 15l-6 6"/></svg>';
+    button.addEventListener("click", () => {
+      const hash = state.boardReadingHash || state.app?.pdfViewer?._location?.pdfOpenParams;
+      if (!state.boardNodeContext?.canPin || typeof hash !== "string") return;
+      button.disabled = true;
+      postToParent({type:"viewerToggleNodePosition",hash});
+    });
+    document.getElementById("toolbarViewerRight")?.prepend(button);
+    updateNodePositionButton();
+  }
+
+  async function restoreBoardReadingPosition({ hash, requestId }) {
+    if (typeof hash !== "string" || hash.length > 512 || !/^#?page=[1-9]\d*&zoom=/.test(hash)) return;
+    const app = state.app, viewer = app?.pdfViewer;
+    if (!viewer || !app.pdfDocument) return;
+    const serial = state.boardRestoreSerial = (state.boardRestoreSerial || 0) + 1;
+    const container = viewer.container, behavior = container.style.scrollBehavior;
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    try {
+      container.style.scrollBehavior = "auto";
+      viewer.setBoardReaderVisible(true);
+      app.pdfLinkService.setHash(hash.replace(/^#/, ""));
+      await frame(); await frame();
+      const pageNumber = viewer.currentPageNumber;
+      viewer.update(); app.forceRendering();
+      if (viewer.getPageView(pageNumber - 1)?.renderingState !== 3) await new Promise((resolve, reject) => {
+        const rendered = event => {
+          if (event.pageNumber !== pageNumber) return;
+          clearTimeout(timer); app.eventBus.off("pagerendered", rendered);
+          event.error ? reject(event.error) : resolve();
+        };
+        const timer = setTimeout(() => { app.eventBus.off("pagerendered", rendered); reject(new Error("No se pudo preparar la página fijada.")); }, 15000);
+        app.eventBus.on("pagerendered", rendered);
+      });
+      await frame(); await frame();
+      if (serial === state.boardRestoreSerial) postToParent({type:"viewerReadingPositionRestored",requestId});
+    } catch (error) {
+      if (serial === state.boardRestoreSerial) postToParent({type:"viewerReadingPositionRestored",requestId,error:String(error)});
+    } finally {
+      if (serial === state.boardRestoreSerial) { container.style.scrollBehavior = behavior; updateViewerActivity(); }
+    }
+  }
+
   function handleViewerEscape(event) {
     if (event?.defaultPrevented) return;
 
@@ -4595,9 +4657,11 @@
     }
 
     if (event.data.type === "restoreViewerReadingPosition" && state.query?.boardReader) {
-      if (typeof event.data.hash === "string" && event.data.hash.length <= 512 && /^#?page=\d+&zoom=/.test(event.data.hash)) {
-        state.app?.pdfLinkService?.setHash(event.data.hash.replace(/^#/, ""));
-      }
+      if (event.source === parent) void restoreBoardReadingPosition(event.data);
+      return;
+    }
+    if (event.data.type === "board-reader:node-context" && event.source === parent && state.query?.boardReader) {
+      updateNodePositionButton(event.data);
       return;
     }
 
@@ -4929,6 +4993,7 @@
     app.eventBus.on("pagesinit", updateViewerActivity);
     updateViewerActivity();
     if (state.query.boardReader) {
+      createNodePositionButton();
       window.addEventListener("message", event => {
         if (event.origin !== location.origin || event.source !== parent || typeof event.data?.visible !== "boolean") return;
         if (event.data.type === "board-reader:visibility") { state.readerVisible = event.data.visible; updateViewerActivity(); }
@@ -4968,7 +5033,7 @@
 
     const { eventBus } = app;
     if (state.query?.boardReader) eventBus.on("updateviewarea", ({ location: view } = {}) => {
-      if (view?.pdfOpenParams) postToParent({ type: "viewerReadingPosition", hash: view.pdfOpenParams });
+      if (view?.pdfOpenParams) { state.boardReadingHash = view.pdfOpenParams; postToParent({ type: "viewerReadingPosition", hash: view.pdfOpenParams }); }
     });
     eventBus.on("pagerendered", () => {
       postToParent({ type: "viewerPageRendered" });

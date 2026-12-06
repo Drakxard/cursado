@@ -730,6 +730,11 @@ html.pdfjs-custom-presentation-preparing #viewerContainer {
   pointer-events: auto;
 }
 
+.pdfjs-node-position-button::before { display: none !important; }
+.pdfjs-node-position-button { display: inline-flex; align-items: center; justify-content: center; }
+.pdfjs-node-position-button[hidden] { display: none !important; }
+.pdfjs-node-position-button.toggled { color: #f97316; background-color: color-mix(in srgb, #f97316 18%, transparent); }
+
 .pdfjs-custom-translate-button {
   background-image: none !important;
   color: var(--toolbar-icon-color, #374151);

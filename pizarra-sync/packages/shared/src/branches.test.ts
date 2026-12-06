@@ -34,6 +34,20 @@ function fixture() {
 }
 
 describe("editable outline branches", () => {
+  it("keeps each topic's source position through saving and remaps the PDF when copying a tree", () => {
+    const doc = fixture();
+    objectsMap(doc).get("a")!.set("branchPdfPosition", {pdfId:"root",hash:"#page=2&zoom=125,0,420"});
+    objectsMap(doc).get("b")!.set("branchPdfPosition", {pdfId:"root",hash:"#page=5&zoom=100,0,180"});
+    const saved = new Y.Doc(); Y.applyUpdate(saved,Y.encodeStateAsUpdate(doc));
+    expect(readObject(objectsMap(saved).get("a")!)?.branchPdfPosition?.hash).toBe("#page=2&zoom=125,0,420");
+    expect(readObject(objectsMap(saved).get("b")!)?.branchPdfPosition?.hash).toBe("#page=5&zoom=100,0,180");
+    const object = readObject(objectsMap(saved).get("a")!)!;
+    const clone = cloneObject(object,"copy-a","test",0,0,new Map([["root","copy-pdf"]]));
+    expect(clone.branchPdfPosition).toEqual({pdfId:"copy-pdf",hash:"#page=2&zoom=125,0,420"});
+    expect(cloneObject(object,"isolated","test",0,0).branchPdfPosition).toBeUndefined();
+    const imported = new Y.Doc();addObject(imported,clone);
+    expect(readObject(objectsMap(imported).get("copy-a")!)?.branchPdfPosition).toEqual(clone.branchPdfPosition);
+  });
   it("round-trips branch fields without changing old objects", () => {
     const doc = new Y.Doc();
     addText(doc, { ...row("a"), branchMode: "implication", branchCollapsed: true });

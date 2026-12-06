@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { chromium, expect } from '@playwright/test'
 import { pdfFixture } from './helpers/pdf-fixture.mjs'
 
-async function setup(t, bytes = pdfFixture(1)) {
+async function setup(t, bytes = pdfFixture(1), nodeContext = null) {
   const browser = await chromium.launch({ headless: true })
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1366, height: 900 } })
@@ -13,7 +13,13 @@ async function setup(t, bytes = pdfFixture(1)) {
     if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: `<!doctype html>
       <style>body{margin:0}iframe{border:0;width:100vw;height:100vh}</style>
       <iframe src="/pdfjs/web/viewer.html?file=%2Fsample.pdf&amp;boardReader=1&amp;viewerMode=inline"></iframe>
-      <script>window.closes=0;addEventListener('message',event=>{if(event.data?.type==='viewerRequestClose')window.closes++})</script>` })
+      <script>window.closes=0;window.positions=[];window.restores=[];window.nodeContext=${JSON.stringify(nodeContext)};
+      addEventListener('message',event=>{
+        if(event.data?.type==='viewerRequestClose')window.closes++;
+        if(event.data?.type==='board-reader:ready'&&window.nodeContext)event.source.postMessage({type:'board-reader:node-context',...window.nodeContext},location.origin);
+        if(event.data?.type==='viewerToggleNodePosition'){window.positions.push(event.data.hash);window.nodeContext.positionPinned=!window.nodeContext.positionPinned;event.source.postMessage({type:'board-reader:node-context',...window.nodeContext},location.origin)};
+        if(event.data?.type==='viewerReadingPositionRestored')window.restores.push(event.data);
+      });</script>` })
     if (url.pathname === '/sample.pdf') return route.fulfill({ body: Buffer.from(bytes), contentType: 'application/pdf' })
     if (url.pathname.startsWith('/api/')) return route.fulfill({ status: 404, json: {} })
     try {
@@ -127,4 +133,26 @@ test('a saved highlight opens its edit menu with one click after reopening the P
   await expect(frame.locator('.highlightEditor .editToolbar')).toBeVisible()
   await expect(frame.locator('#editorHighlightParamsToolbar')).toBeHidden()
   assert.equal(await page.evaluate(() => window.closes), 0)
+})
+
+test('node position button toggles independently and restoration acknowledges only a rendered target page', async t => {
+  const { page, frame, pdf } = await setup(t, pdfFixture(4), {nodeId:'topic-a',pdfId:'source',canPin:true,positionPinned:false})
+  const button = frame.locator('#boardNodePositionButton')
+  await expect(button).toBeVisible()
+  await expect(button).toHaveAttribute('aria-pressed','false')
+  await pdf.evaluate(() => window.PDFViewerApplication.pdfLinkService.setHash('page=3&zoom=125,0,120'))
+  await expect.poll(() => pdf.evaluate(() => window.PDFViewerApplication.pdfViewer.currentPageNumber)).toBe(3)
+  await button.click()
+  await expect(button).toHaveAttribute('aria-pressed','true')
+  const pinned = await page.evaluate(() => window.positions[0])
+  assert.match(pinned,/page=3&zoom=/)
+  await button.click();await expect(button).toHaveAttribute('aria-pressed','false')
+  await page.evaluate(() => document.querySelector('iframe').contentWindow.postMessage({type:'board-reader:node-context',nodeId:'topic-b',pdfId:'source',canPin:true,positionPinned:false},location.origin))
+  await expect(button).toHaveAttribute('aria-pressed','false')
+  await pdf.evaluate(() => window.PDFViewerApplication.pdfLinkService.setHash('page=1&zoom=100,0,0'))
+  await page.evaluate(hash => document.querySelector('iframe').contentWindow.postMessage({type:'restoreViewerReadingPosition',hash,requestId:'topic-a'},location.origin), pinned)
+  await expect.poll(() => page.evaluate(() => window.restores.length)).toBe(1)
+  assert.equal(await page.evaluate(() => window.restores[0].error),undefined)
+  assert.equal(await pdf.evaluate(() => window.PDFViewerApplication.pdfViewer.currentPageNumber),3)
+  assert.equal(await pdf.evaluate(() => window.PDFViewerApplication.pdfViewer.getPageView(2).renderingState),3)
 })

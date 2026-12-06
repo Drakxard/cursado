@@ -1,0 +1,47 @@
+name: Fuentes PDF por nodo
+
+on:
+  push:
+    paths: ['pizarra-sync/**', 'components/board-library-client.tsx', 'components/study-topic-board-overlay.tsx', 'public/pdfjs/**', 'tests/study-board.browser.mjs', 'tests/board-reader-visibility.browser.mjs', 'tests/pdf-editor-shortcuts.browser.mjs', '.github/workflows/board-pdf-positions.yml']
+  pull_request:
+    paths: ['pizarra-sync/**', 'components/board-library-client.tsx', 'components/study-topic-board-overlay.tsx', 'public/pdfjs/**', 'tests/study-board.browser.mjs', '.github/workflows/board-pdf-positions.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: board-pdf-positions-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  positions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
+        working-directory: pizarraproyecto-main
+      - run: pnpm install --frozen-lockfile
+        working-directory: pizarra-sync
+      - run: npm run typecheck
+      - run: pnpm --filter @komuboard/client-web typecheck
+        working-directory: pizarra-sync
+      - run: pnpm --filter @komuboard/shared exec vitest run src/branches.test.ts
+        working-directory: pizarra-sync
+      - run: npx playwright install --with-deps chromium
+      - run: node --test tests/pdf-editor-shortcuts.browser.mjs tests/board-reader-visibility.browser.mjs
+      - run: node scripts/build-study-board.mjs
+        env:
+          STUDY_BOARD_WORKER_HOST: 127.0.0.1:8787
+      - run: node scripts/test-study-board.mjs --test-name-pattern="tree nodes retain|Study integration"
+        env:
+          STUDY_TEST_BUILT: '1'

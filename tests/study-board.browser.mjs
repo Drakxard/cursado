@@ -80,8 +80,12 @@ async function fixture(context) {
     const url = new URL(route.request().url()), reader = url.searchParams.get('mode') === 'reader'
     return route.fulfill({ contentType: 'text/html', body: `<p>${reader ? 'PDF de prueba' : 'Inicio de Estudio'}</p><script>
       window.visibility=[];const params=new URLSearchParams(location.search),session=params.get('session'),boardId=params.get('boardId');
-      const send=type=>parent.postMessage({type,session,boardId},location.origin);
-      addEventListener('message',event=>{if(event.source!==parent||event.origin!==location.origin)return;if(event.data.type==='board-library:init'){window.reference=event.data.reference;if(window.reference)setTimeout(()=>send('board-library:reader-rendered'),200);}if(event.data.type==='board-library:reader-visibility')window.visibility.push(event.data.visible)});
+      const send=(type,data={})=>parent.postMessage({type,session,boardId,...data},location.origin);
+      window.pinAt=hash=>send('board-library:pin-position',{nodeId:window.context.nodeId,pdfId:window.context.pdfId,hash});
+      addEventListener('message',event=>{if(event.source!==parent||event.origin!==location.origin)return;
+        if(['board-library:init','board-library:reader-open'].includes(event.data.type)){window.context=event.data;window.reference=event.data.reference||window.reference;if(window.reference)setTimeout(()=>send('board-library:reader-rendered',{requestId:event.data.requestId}),200);}
+        if(event.data.type==='board-library:reader-context')window.context=event.data;
+        if(event.data.type==='board-library:reader-visibility')window.visibility.push(event.data.visible)});
       addEventListener('keydown',event=>{if(['Escape','<'].includes(event.key))send('board-library:reader-closed')});send('board-library:ready');
       </script>` })
   })
@@ -104,6 +108,55 @@ async function send(page, type, data = {}) {
     iframe.contentWindow.postMessage({ type: 'study-board:' + type, session: url.searchParams.get('session'), boardId: url.searchParams.get('topicBoard'), ...data }, location.origin)
   }, { type, data })
 }
+
+test('tree nodes retain independent PDF source positions and restore them before revealing the retained reader', { timeout: 90000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await fixture(context)
+  const page = await context.newPage(); await page.goto(origin + '/study-fixture?board=first'); await loaded(page)
+  if (await page.getByRole('button', { name: 'Aceptar', exact: true }).isVisible()) await page.getByRole('button', { name: 'Aceptar', exact: true }).click()
+  const pdfId = await engine(page).evaluate(() => {
+    const { doc } = window.__komuboard, objects = doc.getMap('objects'), MapType = objects.constructor
+    const pdf = [...objects.values()].find(map => map.get('study')?.reference?.materialId === 1), pdfId = pdf.get('id')
+    doc.transact(() => {
+      for (const [id, y] of [['topic-a',300],['topic-b',400]]) {
+        const map = new MapType()
+        for (const [key,value] of Object.entries({id,type:'text',x:400,y,runs:[{text:id}],fontSize:24,fontFamily:'Arial',align:'left',authorId:'test',branchParent:pdfId}))map.set(key,value)
+        objects.set(id,map);doc.getArray('order').push([id])
+      }
+    })
+    return pdfId
+  })
+  const open = async id => { await engine(page).evaluate(id => window.__komuboard.canvas.selectById(id), id); await engine(page).locator('body').press('<') }
+  const pdf = page.getByTitle('Lector de PDF de la pizarra')
+  await open('topic-a'); await expect(pdf).toBeVisible()
+  await expect.poll(() => engine(page).evaluate(id => window.__komuboard.doc.getMap('objects').get(id).get('study').pinned, pdfId)).toBe(true)
+  const reader = page.frames().find(frame => frame.url().includes('mode=reader'))
+  await reader.evaluate(() => { window.retainedSource = 'same PDF';window.pinAt('#page=2&zoom=125,0,420') })
+  const position = id => engine(page).evaluate(id => window.__komuboard.doc.getMap('objects').get(id).get('branchPdfPosition'), id)
+  await expect.poll(() => position('topic-a')).toEqual({pdfId,hash:'#page=2&zoom=125,0,420'})
+  await reader.locator('body').press('<')
+  await open('topic-b'); await expect(pdf).toBeVisible()
+  assert.equal(await reader.evaluate(() => window.context.positionPinned), false)
+  await reader.evaluate(() => window.pinAt('#page=5&zoom=100,0,180'))
+  await expect.poll(() => position('topic-b')).toEqual({pdfId,hash:'#page=5&zoom=100,0,180'})
+  await reader.locator('body').press('<')
+  await open('topic-a')
+  await expect(pdf.locator('..')).toHaveAttribute('aria-hidden','true')
+  await expect(pdf).toBeVisible()
+  assert.equal(await reader.evaluate(() => window.context.readingPosition),'#page=2&zoom=125,0,420')
+  assert.equal(await reader.evaluate(() => window.retainedSource),'same PDF')
+  await reader.evaluate(() => window.pinAt('#page=8&zoom=150,0,100')) // toggle off
+  await expect.poll(() => position('topic-a')).toBeUndefined()
+  await reader.evaluate(() => window.pinAt('#page=8&zoom=150,0,100')) // set another source position
+  await expect.poll(() => position('topic-a')).toEqual({pdfId,hash:'#page=8&zoom=150,0,100'})
+  await expect.poll(() => position('topic-b')).toEqual({pdfId,hash:'#page=5&zoom=100,0,180'})
+  await reader.locator('body').press('<')
+  await page.getByRole('button', {name:'Volver a Estudio',exact:true}).click()
+  await expect(page.getByRole('button', {name:'Reabrir',exact:true})).toBeVisible()
+  await page.getByRole('button', {name:'Reabrir',exact:true}).click(); await loaded(page)
+  await expect.poll(() => position('topic-a')).toEqual({pdfId,hash:'#page=8&zoom=150,0,100'})
+  await expect.poll(() => position('topic-b')).toEqual({pdfId,hash:'#page=5&zoom=100,0,180'})
+})
 
 test('study pages keep unsaved edits protected until the local checkpoint finishes', { timeout: 60000 }, async t => {
   const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())

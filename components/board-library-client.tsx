@@ -32,24 +32,45 @@ export function BoardLibraryClient({authSession}:{authSession:AuthSession}) {
   const [download,setDownload] = useState<number | null>(null)
   const viewerHost = useRef<HTMLDivElement>(null)
   const pendingReadingPosition = useRef<string | null>(null)
+  const readingRequest = useRef(''), restoringReadingPosition = useRef(false)
+  const nodeContext = useRef<{ nodeId?: string; pdfId?: string; positionPinned: boolean; canPin: boolean }>({ positionPinned: false, canPin: false })
   const readerVisible = useRef(true)
   const forwardReaderVisibility = () => viewerHost.current?.querySelector('iframe')?.contentWindow?.postMessage(
     {type:'board-reader:visibility',visible:readerVisible.current},location.origin)
-  const send = (type:string) => parent.postMessage({type,session,boardId},location.origin)
+  const send = (type:string, data:Record<string,unknown> = {}) => parent.postMessage({type,session,boardId,...data},location.origin)
+  const forwardNodeContext = () => viewerHost.current?.querySelector('iframe')?.contentWindow?.postMessage({type:'board-reader:node-context',...nodeContext.current},location.origin)
+  const setNodeContext = (data:any) => {
+    nodeContext.current = { nodeId: typeof data.nodeId === 'string' ? data.nodeId : undefined, pdfId: typeof data.pdfId === 'string' ? data.pdfId : undefined, positionPinned: !!data.positionPinned, canPin: !!data.canPin }
+    forwardNodeContext()
+  }
+  const restoreReadingPosition = () => {
+    const viewer = viewerHost.current?.querySelector('iframe')?.contentWindow
+    if (!viewer || !pendingReadingPosition.current || restoringReadingPosition.current) return
+    restoringReadingPosition.current = true
+    viewer.postMessage({type:'restoreViewerReadingPosition', hash:pendingReadingPosition.current, requestId:readingRequest.current},location.origin)
+  }
   useEffect(()=>{
     if(!session || !boardId || window.parent === window) {setError('Abrí la biblioteca desde una pizarra.');return}
     const receive = (event:MessageEvent) => {
       if(event.origin===location.origin && event.source===viewerHost.current?.querySelector('iframe')?.contentWindow) {
-        if(event.data?.type==='board-reader:ready' || event.data?.type==='viewerReady') forwardReaderVisibility()
+        if(event.data?.type==='board-reader:ready' || event.data?.type==='viewerReady') { forwardReaderVisibility(); forwardNodeContext() }
         if(event.data?.type==='viewerPageRendered') {
           forwardReaderVisibility()
-          if(pendingReadingPosition.current) {
-            event.source?.postMessage({type:'restoreViewerReadingPosition',hash:pendingReadingPosition.current}, {targetOrigin:location.origin})
-            pendingReadingPosition.current=null
-          }
-          send('board-library:reader-rendered');return
+          forwardNodeContext()
+          if(pendingReadingPosition.current) { restoreReadingPosition(); return }
+          if(!restoringReadingPosition.current) send('board-library:reader-rendered', {requestId:readingRequest.current})
+          return
         }
-        if(event.data?.type==='viewerReadingPosition' && !pendingReadingPosition.current && typeof event.data.hash==='string' && event.data.hash.length<=512) {
+        if(event.data?.type==='viewerReadingPositionRestored' && event.data.requestId===readingRequest.current) {
+          pendingReadingPosition.current=null;restoringReadingPosition.current=false
+          send(event.data.error ? 'board-library:reader-error' : 'board-library:reader-rendered', {requestId:readingRequest.current})
+          return
+        }
+        if(event.data?.type==='viewerToggleNodePosition' && nodeContext.current.canPin && typeof event.data.hash==='string' && event.data.hash.length<=512) {
+          send('board-library:pin-position', {...nodeContext.current,hash:event.data.hash})
+          return
+        }
+        if(event.data?.type==='viewerReadingPosition' && !pendingReadingPosition.current && !restoringReadingPosition.current && typeof event.data.hash==='string' && event.data.hash.length<=512) {
           parent.postMessage({type:'board-library:reading-position',session,boardId,hash:event.data.hash},location.origin)
           return
         }
@@ -58,9 +79,20 @@ export function BoardLibraryClient({authSession}:{authSession:AuthSession}) {
       if(event.data.type==='board-library:init') {
         readerVisible.current=event.data.readerVisible!==false
         pendingReadingPosition.current=typeof event.data.readingPosition==='string' ? event.data.readingPosition : null
+        readingRequest.current=typeof event.data.requestId==='string' ? event.data.requestId : ''
+        setNodeContext(event.data)
         if(event.data.rootHandle?.kind==='directory') {setReadyWorkspaceHandle(event.data.rootHandle);setProvidedRoot(event.data.rootHandle)}
         setReference(boardPdfReference(event.data.reference));setInitialized(true)
       }
+      if(event.data.type==='board-library:reader-open') {
+        readingRequest.current=typeof event.data.requestId==='string' ? event.data.requestId : ''
+        pendingReadingPosition.current=typeof event.data.readingPosition==='string' ? event.data.readingPosition : null
+        restoringReadingPosition.current=false
+        setNodeContext(event.data)
+        if(pendingReadingPosition.current) restoreReadingPosition()
+        else send('board-library:reader-rendered', {requestId:readingRequest.current})
+      }
+      if(event.data.type==='board-library:reader-context') setNodeContext(event.data)
       if(event.data.type==='board-library:reader-visibility' && typeof event.data.visible==='boolean') {
         readerVisible.current=event.data.visible
         forwardReaderVisibility()
