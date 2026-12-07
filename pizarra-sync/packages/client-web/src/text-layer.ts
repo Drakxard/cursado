@@ -522,10 +522,45 @@ export class TextLayer {
     window.addEventListener('pointerup', this.onLinkUp, true);
     window.addEventListener('pointercancel', this.onLinkUp, true);
     this.observer = (events, transaction): void => {
+      // Only the author of a structural/content change may resolve its collisions.
+      // Rendering, remote updates, undo and manual geometry never write layout transactions.
+      const changed = new Set<string>(), attached = new Set<string>(), expanded = new Set<string>();
+      const previous = new Map<string, { width: number; height: number }>();
+      if (transaction.local && transaction.origin === null && !this.arrangingBranches) {
+        for (const event of events) {
+          if (!event.path.length) {
+            for (const [id, change] of event.changes.keys) {
+              if (change.action === "add" && this.objects.get(id)?.get("branchParent")) {
+                changed.add(id); attached.add(id);
+              }
+            }
+            continue;
+          }
+          const id = String(event.path[0]), map = this.objects.get(id);
+          if (!map) continue;
+          if (event.changes.keys.has("branchParent") && map.get("branchParent")) {
+            changed.add(id); attached.add(id);
+          }
+          if (event.changes.keys.has("branchCollapsed") && map.get("branchCollapsed") === false) { changed.add(id); expanded.add(id); }
+          if (["runs", "width", "height", "fontSize", "fontFamily", "shape", "study"].some(key => event.changes.keys.has(key))) {
+            const old = this.objCache.get(id);
+            const size = old ? this.branchSize(old) : undefined;
+            const mounted = this.sizes.get(id);
+            if (size) previous.set(id, size);
+            else if (mounted) previous.set(id, { width: mounted.w, height: mounted.h });
+          }
+        }
+      }
       this.invalidate(events);
-      const tracked = this.branchLayoutTracked;
-      this.branchLayoutTracked = transaction.local && transaction.origin === null;
-      try { this.render(); } finally { this.branchLayoutTracked = tracked; }
+      this.render();
+      for (const [id, before] of previous) {
+        const obj = this.readObj(id);
+        const after = (obj && this.branchSize(obj)) || this.worldRectOf(id);
+        if (after && (after.width > before.width + .01 || after.height > before.height + .01)) changed.add(id);
+      }
+      for (const id of expanded) for (const child of this.branches.index.descendants(id))
+        if (this.branches.isVisible(child)) changed.add(child);
+      if (changed.size) this.arrangeBranches(changed, attached);
     };
     this.objects.observeDeep(this.observer);
     // Z-order lives in the `order` array, which can change WITHOUT touching the objects map (a
@@ -579,128 +614,99 @@ export class TextLayer {
   }
 
   private arrangingBranches = false;
-  private branchLayoutTracked = false;
-  private readonly branchLayoutOrigin = Symbol("branch-layout");
-  private readonly branchHeights = new Map<string, { object: BoardObject; height: number; width: number }>();
+  private readonly branchSizes = new WeakMap<object, { width: number; height: number }>();
 
-  /** Pack neighboring subtrees with a small clearance wherever their content overlaps in x. */
-  private arrangeBranches(): void {
-    const index = this.branches.index;
-    if (this.arrangingBranches || !index.parents.size || this.edit || this.moveState || this.resizing ||
-      this.rotating || this.groupResize || this.groupRotate || this.groupPreview) return;
+  /** Plain text contours must not depend on zoom or whether the viewport mounted the node. */
+  private branchSize(obj: BoardObject): { width: number; height: number } | undefined {
+    if (obj.type !== "text" || obj.shape || obj.bg || obj.study) return;
+    const cached = this.branchSizes.get(obj);
+    if (cached) return cached;
     const probe = document.createElement("div");
     probe.className = "komu-text";
-    probe.style.visibility = "hidden";
+    Object.assign(probe.style, { visibility: "hidden", fontSize: `${obj.fontSize}px`,
+      fontFamily: obj.fontFamily, width: obj.width == null ? "max-content" : `${obj.width}px`,
+      whiteSpace: obj.width == null ? "pre" : "pre-wrap" });
+    probe.innerHTML = runsToHtml(obj.runs);
     this.root.append(probe);
-    const heights = new Map<string, number>();
-    const gap = 16;
-    const children = (id: string): string[] => index.collapsed.has(id) ? [] :
-      [...(index.children.get(id) ?? [])].sort((a, b) => {
-        const ay = this.worldRectOf(a, true)?.y ?? 0;
-        const by = this.worldRectOf(b, true)?.y ?? 0;
-        return ay - by || a.localeCompare(b);
-      });
-    const measure = (id: string): number => {
-      const obj = this.readObj(id);
-      if (!obj) return 0;
-      const cached = this.branchHeights.get(id);
-      let height = cached?.object === obj ? cached.height : undefined;
-      if (height == null) {
-        let width: number;
-        if (obj.type === "text" && !obj.shape && !obj.bg && !obj.study) {
-          // Measure in world units, independently of camera zoom and viewport culling.
-          Object.assign(probe.style, { fontSize: `${obj.fontSize}px`, fontFamily: obj.fontFamily,
-            width: obj.width == null ? "max-content" : `${obj.width}px`,
-            whiteSpace: obj.width == null ? "pre" : "pre-wrap" });
-          probe.innerHTML = runsToHtml(obj.runs);
-          height = Math.max(obj.fontSize * 1.4, probe.offsetHeight);
-          width = probe.offsetWidth;
-        } else {
-          const rect = this.worldRectOf(id);
-          height = rect?.height ?? 32;
-          width = rect?.width ?? 32;
-        }
-        this.branchHeights.set(id, { object: obj, height, width });
-      }
-      heights.set(id, height);
-      const rows = children(id);
-      for (const child of rows) measure(child);
-      return height;
-    };
+    const size = { width: probe.offsetWidth, height: Math.max(obj.fontSize * 1.4, probe.offsetHeight) };
+    probe.remove();
+    this.branchSizes.set(obj, size);
+    return size;
+  }
+
+  /** Resolve actual visible contour intersections; never compact or recenter manual placement. */
+  private arrangeBranches(changed: Set<string>, attached = new Set<string>()): void {
+    if (this.arrangingBranches || this.edit || this.moveState || this.resizing ||
+        this.rotating || this.groupResize || this.groupRotate || this.groupPreview) return;
+    this.branches.sync();
+    const index = this.branches.index, gap = 16;
     const moves = new Map<string, { dx: number; dy: number }>();
-    const automatic = new Map<string, number>();
-    const move = (id: string, dx: number, dy: number): void => {
-      const previous = moves.get(id) ?? { dx: 0, dy: 0 };
-      moves.set(id, { dx: previous.dx + dx, dy: previous.dy + dy });
-    };
-    type Box = { x: number; y: number; width: number; height: number };
-    const box = (id: string): Box => {
-      const obj = this.readObj(id)!;
-      const r = this.worldRectOf(id, true)!;
-      const size = this.branchHeights.get(id)!;
+    const affected = new Set(changed);
+    for (const id of changed) {
+      let parent = index.parents.get(id);
+      while (parent) { affected.add(parent); parent = index.parents.get(parent); }
+    }
+    const visible = (id: string): string[] => [id, ...index.descendants(id)].filter(node => this.branches.isVisible(node));
+    const movable = (id: string): boolean => [id, ...index.descendants(id)]
+      .every(node => this.objects.get(node)?.get("locked") !== true);
+    const rect = (id: string) => {
+      const r = this.worldRectOf(id);
+      if (!r) return null;
+      const obj = this.readObj(id);
+      const size = obj ? this.branchSize(obj) : undefined;
       const offset = moves.get(id);
       return { x: r.x + (offset?.dx ?? 0), y: r.y + (offset?.dy ?? 0),
-        width: (obj.type === "text" && !obj.shape && !obj.bg && !obj.study ? size.width : r.width) + (index.enabled.has(id) ? 34 : 0),
-        height: heights.get(id)! };
+        width: (size?.width ?? r.width) + (index.enabled.has(id) ? 34 : 0), height: size?.height ?? r.height };
     };
-    const shiftTree = (id: string, dx: number, dy: number): void => {
-      for (const node of [id, ...index.descendants(id)]) move(node, dx, dy);
+    const shift = (id: string, dx: number, dy: number): void => {
+      if (!movable(id)) return;
+      // Hidden descendants travel with their parent but never act as collision obstacles.
+      for (const node of [id, ...index.descendants(id)]) {
+        const old = moves.get(node) ?? { dx: 0, dy: 0 };
+        moves.set(node, { dx: old.dx + dx, dy: old.dy + dy });
+      }
     };
-    // Pack actual contours, so empty space below a deep branch does not force
-    // its neighbors apart. Only horizontally overlapping content needs a gap.
-    const place = (id: string): Box[] => {
-      const rows = children(id);
-      const parent = box(id);
-      const packed: Box[] = [];
+    for (const id of attached) {
+      const parent = index.parents.get(id), r = rect(id), p = parent ? rect(parent) : null;
+      if (r && p && this.branches.isVisible(id)) shift(id, Math.max(0, p.x + p.width + 64 - r.x), 0);
+    }
+    const contour = (id: string) => visible(id).flatMap(node => { const r = rect(node); return r ? [r] : []; });
+    const place = (parent: string): void => {
+      if (!this.branches.isVisible(parent) || index.collapsed.has(parent)) return;
+      const rows = [...(index.children.get(parent) ?? [])].filter(id => this.branches.isVisible(id))
+        .sort((a, b) => (rect(a)?.y ?? 0) - (rect(b)?.y ?? 0) || a.localeCompare(b));
+      for (const child of rows) if (affected.has(child)) place(child);
+      const packed: { id: string; boxes: ReturnType<typeof contour> }[] = [];
       for (const child of rows) {
-        const dx = Math.max(0, parent.x + parent.width + 64 - box(child).x);
-        if (dx > .01) shiftTree(child, dx, 0);
-        const contour = place(child);
-        let dy = -box(child).y;
-        for (const previous of packed) for (const next of contour) {
-          if (previous.x + previous.width + gap <= next.x || next.x + next.width + gap <= previous.x) continue;
-          dy = Math.max(dy, previous.y + previous.height + gap - next.y);
+        const boxes = contour(child);
+        let dy = 0;
+        let before: number;
+        do {
+          before = dy;
+          for (const previous of packed) {
+            if (!affected.has(previous.id) && !affected.has(child)) continue;
+            for (const a of previous.boxes) for (const b of boxes) {
+              if (a.x + a.width + gap <= b.x || b.x + b.width + gap <= a.x) continue;
+              if (b.y + dy < a.y + a.height + gap - .01 && b.y + b.height + dy > a.y - gap + .01)
+                dy = Math.max(dy, a.y + a.height + gap - b.y);
+            }
+          }
+        } while (dy > before + .01);
+        if (dy > .01 && movable(child)) {
+          shift(child, 0, dy); affected.add(child);
+          // This branch may now push another overlapping contour further down.
         }
-        shiftTree(child, 0, dy);
-        packed.push(...contour.map((r) => ({ ...r, y: r.y + dy })));
+        packed.push({ id: child, boxes: contour(child) });
       }
-      if (!packed.length) return [parent];
-      const top = Math.min(...packed.map((r) => r.y));
-      const bottom = Math.max(...packed.map((r) => r.y + r.height));
-      const dy = parent.y + parent.height / 2 - (top + bottom) / 2;
-      for (const child of rows) shiftTree(child, 0, dy);
-      return [parent, ...packed.map((r) => ({ ...r, y: r.y + dy }))];
     };
-    try {
-      for (const id of [...index.enabled].sort()) {
-        if (index.parents.has(id)) continue;
-        const tree = [id, ...index.descendants(id)];
-        if (tree.some((node) => this.objects.get(node)?.get("locked") === true)) continue;
-        // Recompute clearance from the user's placement, rather than accumulating it.
-        // Include folded descendants so reopening does not preserve stale expansion.
-        for (const node of tree) {
-          const shift = this.readObj(node)?.branchAutoShift ?? 0;
-          automatic.set(node, shift);
-          if (shift) move(node, -shift, 0);
-        }
-        measure(id);
-        place(id);
-      }
-    } finally { probe.remove(); }
-    for (const id of this.branchHeights.keys()) if (!this.objects.has(id)) this.branchHeights.delete(id);
+    for (const id of [...affected].sort()) if (!index.parents.has(id)) place(id);
     if (!moves.size) return;
     this.arrangingBranches = true;
     try {
       this.opts.doc.transact(() => {
-        for (const [id, { dx, dy }] of moves) {
+        for (const [id, { dx, dy }] of moves)
           if (Math.abs(dx) > .01 || Math.abs(dy) > .01) translateObjects(this.opts.doc, [id], dx, dy);
-          const previous = automatic.get(id);
-          if (previous == null || Math.abs(dx) <= .01) continue;
-          const shift = previous + dx;
-          if (Math.abs(shift) > .01) this.objects.get(id)?.set("branchAutoShift", shift);
-          else this.objects.get(id)?.delete("branchAutoShift");
-        }
-      }, this.branchLayoutTracked ? BRANCH_LAYOUT_ORIGIN : this.branchLayoutOrigin);
+      }, BRANCH_LAYOUT_ORIGIN);
     } finally { this.arrangingBranches = false; }
   }
 
@@ -715,7 +721,6 @@ export class TextLayer {
     }
     this.finishCameraMotion();
     this.branches.sync();
-    this.arrangeBranches();
     if (
       (this.edit?.id && !this.branches.isVisible(this.edit.id)) ||
       (this.edit?.branchParent && !this.branches.isVisible(this.edit.branchParent))
@@ -2074,7 +2079,10 @@ export class TextLayer {
   private expandBranch(id: string): void {
     const map = this.objects.get(id);
     if (!map || map.get("locked") === true || !this.branches.isVisible(id)) return;
-    if (map.get("branchCollapsed") !== false) map.set("branchCollapsed", false);
+    if (this.moveState) {
+      this.branches.expanded.add(id);
+      this.render();
+    } else if (map.get("branchCollapsed") !== false) map.set("branchCollapsed", false);
   }
 
   /** Start a new child even when the selected node already has descendants. */
@@ -2089,9 +2097,10 @@ export class TextLayer {
       const rect = this.worldRectOf(child, true);
       return rect ? [rect] : [];
     });
+    const columnX = rows.length ? Math.min(...rows.map(r => r.x)) : p.x + p.width + 170;
     const descendants = [...this.branches.index.descendants(id)].flatMap((child) => {
-      const rect = this.worldRectOf(child, true);
-      return rect ? [rect] : [];
+      const rect = this.worldRectOf(child);
+      return rect && rect.x < columnX + 180 && rect.x + rect.width > columnX ? [rect] : [];
     });
     this.branches.clearEdge();
     this.opts.doc.transact(() => {
@@ -2102,8 +2111,8 @@ export class TextLayer {
     this.openEditor({
       id: null,
       branchParent: id,
-      x: rows.length ? Math.min(...rows.map((r) => r.x)) : p.x + p.width + 170,
-      y: descendants.length ? Math.max(...descendants.map((r) => r.y + r.height)) + 8 : p.y,
+      x: columnX,
+      y: rows.length ? Math.max(...[...rows, ...descendants].map(r => r.y + r.height)) + 16 : p.y,
       fontSize: obj?.type === "text" ? obj.fontSize : DEFAULT_TEXT_SIZE,
       fontFamily: obj?.type === "text" ? obj.fontFamily : DEFAULT_TEXT_FONT,
       align: "left",
@@ -3223,6 +3232,22 @@ export class TextLayer {
       });
     }
   }
+  cancelMove(): void {
+    if (!this.moveState) return;
+    this.moveState = null;
+    this.movingAttached.clear();
+    this.branchMoveIds.clear();
+    this.branches.folded.clear();
+    this.branches.endDrag();
+    delete this.root.dataset.branchDrag;
+    this.opts.awareness.setLocalStateField("drag", null);
+    this.branches.preview();
+    this.render();
+    this.opts.onShapesMoved?.();
+    this.rerouteBoundConnectors();
+    this.updateSelectionBar();
+  }
+
   /** Commit the drag to the doc (a no-movement click is a no-op), then end the live preview. */
   endMove(): void {
     const mv = this.moveState;
@@ -5142,8 +5167,7 @@ export class TextLayer {
     }
     const rawRuns = elementToRuns(e.editable, parseFloat(e.el.style.fontSize)); // read the DOM before detaching it
     const runs = e.id && (this.objects.get(e.id)?.get('study') as TextObject['study'])?.kind === 'pdf' ? studyPdfRuns(e.id, rawRuns) : rawRuns;
-    const parent = e.branchParent ?? (e.id ? this.branches.index.parents.get(e.id) :
-      (!e.shape && !e.bg ? this.branches.nearby(e) : undefined));
+    const parent = e.branchParent ?? (e.id ? this.branches.index.parents.get(e.id) : undefined);
     const hasText = runsToText(runs).trim().length > 0;
     const keep = hasText || e.bg != null || e.shape != null; // a sticky/shape persists when empty
     this.branches.draft = null; this.branches.preview();

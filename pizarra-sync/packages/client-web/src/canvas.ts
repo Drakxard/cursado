@@ -384,9 +384,11 @@ export class BoardCanvas {
   /** Window listeners kept as fields so destroy() can detach them (else they leak / fire on a dead stage). */
   private readonly onWindowBlur = (): void => {
     this.cancelPenGesture();
+    this.cancelGestures();
     this.stopHandPan();
     this.opts.awareness.setLocalStateField("cursor", null);
   };
+  private readonly onWindowPointerCancel = (): void => { this.cancelGestures(); };
   private readonly onWindowPointerUp = (): void => {
     if (this.groupMoving) this.endGroupMove();
     else if (this.textLayer.isMoving()) this.textLayer.endMove();
@@ -993,7 +995,7 @@ export class BoardCanvas {
       this.opts.awareness.setLocalStateField("draw", null); // …then end the live preview
     };
     this.stage.on("pointerup", finish);
-    this.stage.on("pointercancel", () => this.cancelPenGesture());
+    this.stage.on("pointercancel", () => { this.cancelPenGesture(); this.cancelGestures(); });
     const shift = (event: KeyboardEvent): void => {
       if (event.key !== "Shift" || !this.drawing) return;
       this.penShift = event.type === "keydown";
@@ -2040,6 +2042,7 @@ export class BoardCanvas {
     this.stage.on("pointerup", this.onWindowPointerUp);
     // A release that lands outside the stage still ends the gesture.
     window.addEventListener("pointerup", this.onWindowPointerUp);
+    window.addEventListener("pointercancel", this.onWindowPointerCancel);
     // (Editing is driven by the windowed two-click above — a quick second tap on a selected box —
     // which also covers native double-clicks, so no separate dblclick handler is needed.)
   }
@@ -3259,7 +3262,11 @@ export class BoardCanvas {
   }
 
   /** Abort any in-progress single-pointer gesture (used when a pinch begins). */
-  private cancelGestures(): void {
+  cancelGestures(): void {
+    this.textTapEdit = null;
+    this.groupMoving = false;
+    this.groupMoveStart = null;
+    this.textLayer.cancelMove();
     if (this.drawing) {
       this.textLayer.removeInkDraft("local"); // cancelled → drop the DOM preview
       this.drawing = null;
@@ -3463,6 +3470,7 @@ export class BoardCanvas {
     window.removeEventListener("touchcancel", this.stopHandPan);
     window.removeEventListener("blur", this.onWindowBlur);
     window.removeEventListener("pointerup", this.onWindowPointerUp);
+    window.removeEventListener("pointercancel", this.onWindowPointerCancel);
     this.resizeObserver?.disconnect();
     this.peerTip?.remove();
     const cursorContainer = this.cursorStage.container();

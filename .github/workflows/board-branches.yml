@@ -40,6 +40,8 @@ jobs:
         working-directory: .
       - run: npm ci --no-audit --no-fund
         working-directory: pizarraproyecto-main
+      - run: pnpm --filter @komuboard/shared typecheck
+      - run: pnpm --filter @komuboard/shared exec vitest run src/branches.test.ts
       - run: pnpm --filter @komuboard/client-web typecheck
       - run: pnpm --filter @komuboard/client-web build
         env:

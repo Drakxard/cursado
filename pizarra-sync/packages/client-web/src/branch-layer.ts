@@ -50,6 +50,27 @@ export class BranchLayer {
   private dragTimer: ReturnType<typeof setTimeout> | undefined;
   private dropTarget: string | undefined;
   private dragActive = false;
+  /** Hover expansion is local preview until a destination is committed. */
+  readonly expanded = new Set<string>();
+  private dragRect?: BranchRect;
+  private dragMoving = new Set<string>();
+
+  private targetAt(rect: BranchRect, moving: Set<string>): string | undefined {
+    const pad = 4 / Math.max(.01, this.host.camera().scale);
+    let target: string | undefined, best = Infinity;
+    for (const id of [...objectsMap(this.host.doc).keys()].sort()) {
+      if (!this.index.enabled.has(id) || !this.acceptsChildren(id, moving)) continue;
+      const r = this.host.bounds(id);
+      if (!r) continue;
+      // Exactly the toggle's visible 24 x 28 world-space box, plus screen-space tolerance.
+      const x = r.x + r.width + 5, y = r.y + r.height / 2 - 14;
+      if (rect.x + rect.width < x - pad || rect.x > x + 24 + pad ||
+          rect.y + rect.height < y - pad || rect.y > y + 28 + pad) continue;
+      const score = Math.hypot(rect.x + rect.width / 2 - x - 12, rect.y + rect.height / 2 - y - 14);
+      if (score < best) { best = score; target = id; }
+    }
+    return target;
+  }
 
   private acceptsChildren(id: string, exclude: Set<string>): boolean {
     const map = objectsMap(this.host.doc).get(id);
@@ -75,30 +96,18 @@ export class BranchLayer {
     this.hoverId = id;
     this.hoverTimer = setTimeout(() => {
       this.hoverTimer = undefined;
-      if (this.hoverId === id && !this.host.isDragging() && this.isVisible(id) &&
+      if (this.index.children.get(id)?.length && this.hoverId === id && !this.host.isDragging() && this.isVisible(id) &&
         objectsMap(this.host.doc).get(id)?.get("locked") !== true) this.host.navigate(id);
     }, 400);
   }
 
   /** Pointer capture keeps DOM enter events on the canvas during a drag; hit-test controls in world space. */
-  dragOver(point: { x: number; y: number }, moving: Set<string>, rect?: BranchRect, id?: string): void {
+  dragOver(_point: { x: number; y: number }, moving: Set<string>, rect?: BranchRect, _id?: string): void {
     this.clearHover();
     this.dragActive = true;
-    const scale = Math.max(.01, this.host.camera().scale), pad = 8 / scale;
-    let target: string | undefined;
-    let best = Infinity;
-    // Direct intent wins over proximity: both populated branches and leaf nodes accept a drop.
-    for (const node of [...objectsMap(this.host.doc).keys()].sort()) {
-      if (!this.acceptsChildren(node, moving)) continue;
-      if (id && this.detached.has(id) && this.index.parents.get(id) === node) continue;
-      const r = this.host.bounds(node);
-      if (!r) continue;
-      const right = r.x + r.width, cy = r.y + r.height / 2;
-      const body = point.x >= r.x && point.x <= right && point.y >= r.y && point.y <= r.y + r.height;
-      const port = Math.abs(point.x - (right + 17)) <= 12 + pad && Math.abs(point.y - cy) <= 14 + pad;
-      const score = Math.hypot(point.x - right - 17, point.y - cy);
-      if ((body || port) && score < best) { target = node; best = score; }
-    }
+    this.dragRect = rect;
+    this.dragMoving = new Set(moving);
+    const target = rect ? this.targetAt(rect, moving) : undefined;
     if (target !== this.dragHover) {
       clearTimeout(this.dragTimer);
       this.dragHover = target;
@@ -109,16 +118,6 @@ export class BranchLayer {
           if (this.dragHover === id && this.host.isDragging() && this.acceptsChildren(id, moving) && this.index.children.get(id)?.length)
             this.host.expand(id);
         }, 450);
-      }
-    }
-    if (!target && rect) {
-      best = 48 / scale;
-      const parent = id ? this.index.parents.get(id) : undefined;
-      for (const node of [...this.index.enabled].sort()) {
-        if (!this.acceptsChildren(node, moving) || this.index.collapsed.has(node) || this.folded.has(node)) continue;
-        if (parent && (this.detached.has(id!) ? node === parent : node !== parent)) continue;
-        const d = this.distance(node, rect, moving);
-        if (d < best) { target = node; best = d; }
       }
     }
     // Never retain a target after leaving its actual hit area.
@@ -133,6 +132,9 @@ export class BranchLayer {
     this.dragHover = undefined;
     this.dropTarget = undefined;
     this.dragActive = false;
+    this.expanded.clear();
+    this.dragRect = undefined;
+    this.dragMoving.clear();
     this.detached.clear();
   }
 
@@ -170,7 +172,7 @@ export class BranchLayer {
   };
 
   sync(): void {
-    this.index = new BranchIndex(this.host.doc, this.folded);
+    this.index = new BranchIndex(this.host.doc, this.folded, this.expanded);
     if (
       this.selectedEdge &&
       (!this.isVisible(this.selectedEdge) ||
@@ -228,31 +230,8 @@ export class BranchLayer {
     );
   }
 
-  nearby(point: { x: number; y: number }, id?: string): string | undefined {
-    const exclude = id ? this.index.descendants(id) : new Set<string>();
-    if (id) exclude.add(id);
-    let best: string | undefined,
-      distance = 48;
-    for (const parent of [...this.index.enabled].sort()) {
-      if (
-        exclude.has(parent) ||
-        !this.isVisible(parent) ||
-        this.index.collapsed.has(parent) ||
-        this.folded.has(parent) ||
-        !this.acceptsChildren(parent, exclude)
-      )
-        continue;
-      const d = this.distance(parent, point, exclude);
-      if (d <= distance) {
-        best = parent;
-        distance = d;
-      }
-    }
-    return best;
-  }
-
-  preview(point?: { x: number; y: number }, id?: string): void {
-    this.candidate = this.dragActive ? this.dropTarget : (point ? this.nearby(point, id) : undefined);
+  preview(_point?: { x: number; y: number }, _id?: string): void {
+    this.candidate = this.dragActive ? this.dropTarget : undefined;
     this.layout();
   }
 
@@ -278,11 +257,21 @@ export class BranchLayer {
     const parent = this.index.parents.get(id);
     // Commit precisely the destination shown during the last drag update.
     const exclude = this.index.descendants(id); exclude.add(id);
-    const target = this.dropTarget && this.acceptsChildren(this.dropTarget, exclude) ? this.dropTarget : undefined;
+    const actual = this.dragRect ? this.targetAt(this.dragRect, this.dragMoving) : undefined;
+    const target = actual === this.dropTarget && actual && this.acceptsChildren(actual, exclude) ? actual : undefined;
     if (target && target !== parent) {
       if (setBranchParent(this.host.doc, id, target)) objectsMap(this.host.doc).get(target)?.set("branchCollapsed", false);
     }
+    else if (target === parent && target) objectsMap(this.host.doc).get(target)?.set("branchCollapsed", false);
     else if (!target && parent && this.detached.has(id)) setBranchParent(this.host.doc, id);
+    if (target) {
+      // Persist only the preview-expanded path leading to the chosen destination.
+      let at: string | undefined = target;
+      while (at) {
+        if (this.expanded.has(at)) objectsMap(this.host.doc).get(at)?.set("branchCollapsed", false);
+        at = this.index.parents.get(at);
+      }
+    }
     this.candidate = undefined;
   }
 
@@ -356,7 +345,7 @@ export class BranchLayer {
             y: (Math.min(p.y, ...rows.map((r) => r.y)) - 44) * scale + cy,
           };
       }
-      if (!this.index.children.get(id)?.length) continue;
+      if (!this.acceptsChildren(id, new Set())) continue;
       let button = this.buttons.get(id);
       if (!button) {
         button = document.createElement("button");

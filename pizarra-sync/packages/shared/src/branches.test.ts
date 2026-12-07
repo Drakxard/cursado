@@ -34,6 +34,18 @@ function fixture() {
 }
 
 describe("editable outline branches", () => {
+  it("previews expanded paths without modifying the saved document", () => {
+    const doc = fixture();
+    objectsMap(doc).get("root")!.set("branchCollapsed", true);
+    objectsMap(doc).get("a")!.set("branchCollapsed", true);
+    const before = objectsMap(doc).toJSON();
+    const preview = new BranchIndex(doc, [], ["root", "a"]);
+    expect(preview.hidden.has("aa")).toBe(false);
+    expect(preview.enabled.has("aa")).toBe(true);
+    expect(new BranchIndex(doc).hidden.has("aa")).toBe(true);
+    expect(objectsMap(doc).toJSON()).toEqual(before);
+  });
+
   it("keeps each topic's source position through saving and remaps the PDF when copying a tree", () => {
     const doc = fixture();
     objectsMap(doc).get("a")!.set("branchPdfPosition", {pdfId:"root",hash:"#page=2&zoom=125,0,420"});

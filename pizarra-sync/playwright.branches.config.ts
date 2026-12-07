@@ -8,6 +8,7 @@ export default defineConfig({
   workers: 1,
   timeout: 60_000,
   retries: 0,
+  use: { ...base.use, trace: "retain-on-failure", screenshot: "only-on-failure" },
   webServer: [
     {
       command: "pnpm --filter @komuboard/worker dev",

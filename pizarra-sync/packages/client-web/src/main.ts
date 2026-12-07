@@ -1055,6 +1055,7 @@ window.addEventListener("keydown", (e) => {
       return;
     }
     if (currentTool !== "select") selectTool("select");
+    canvas.cancelGestures();
     canvas.clearSelection();
     return;
   }

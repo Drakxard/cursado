@@ -12,7 +12,7 @@ export class BranchIndex {
   readonly collapsed = new Set<string>();
   private readonly modes = new Map<string, BranchMode>();
 
-  constructor(doc: Y.Doc, folded: Iterable<string> = []) {
+  constructor(doc: Y.Doc, folded: Iterable<string> = [], expanded: Iterable<string> = []) {
     const objects = objectsMap(doc);
     for (const [id, map] of objects) {
       if (map.get("type") === "connector") continue;
@@ -30,6 +30,7 @@ export class BranchIndex {
       if (mode === "block" || mode === "implication") this.modes.set(id, mode);
     }
     for (const id of folded) this.collapsed.add(id);
+    for (const id of expanded) this.collapsed.delete(id);
     // Concurrent reparenting can produce a cycle. Every peer breaks the same edge,
     // without writing repair transactions into the collaborative document.
     const done = new Set<string>();
@@ -54,6 +55,7 @@ export class BranchIndex {
       children.push(id);
       this.children.set(parent, children);
       this.enabled.add(parent);
+      this.enabled.add(id);
     }
     const stack: [string, boolean][] = [...objects.keys()]
       .filter((id) => !this.parents.has(id))
