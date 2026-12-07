@@ -1336,3 +1336,28 @@ test("locked sibling contours remain anchored when growing content needs clearan
     expect(await objJSON(a.page, "locked")).toEqual(anchor);
   } finally { await a.close(); }
 });
+
+
+test("a growing parent clears its own child without shifting unrelated rows", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-parent-growth"));
+  try {
+    await seed(a.page, [
+      { id: "parent", x: 390, y: 100, runs: [{ text: "Tema" }], branchParent: "root" },
+      { id: "child", x: 650, y: 100, runs: [{ text: "Detalle" }], branchParent: "parent", branchCollapsed: true },
+      { id: "grandchild", x: 900, y: 100, runs: [{ text: "Oculto" }], branchParent: "child" },
+      { id: "sibling", x: 390, y: 300, runs: [{ text: "Otra rama" }], branchParent: "root" },
+    ]);
+    const root = await objJSON(a.page, "root"), sibling = await objJSON(a.page, "sibling");
+    await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("parent")
+      .set("runs", [{ text: "El nombre de este tema ahora ocupa el espacio donde estaba ubicado su hijo" }]));
+    const child = await objJSON(a.page, "child"), grandchild = await objJSON(a.page, "grandchild");
+    expect(Number(child!.x)).toBeGreaterThan(650);
+    expect(Number(grandchild!.x) - 900).toBeCloseTo(Number(child!.x) - 650, 8);
+    expect(child!.y).toBe(100);
+    expect(await objJSON(a.page, "root")).toEqual(root);
+    expect(await objJSON(a.page, "sibling")).toEqual(sibling);
+    await a.page.keyboard.press("Control+z");
+    expect((await objJSON(a.page, "child"))?.x).toBe(650);
+    expect((await objJSON(a.page, "grandchild"))?.x).toBe(900);
+  } finally { await a.close(); }
+});

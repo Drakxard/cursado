@@ -687,6 +687,15 @@ export class TextLayer {
     const place = (parent: string): void => {
       if (!this.branches.isVisible(parent) || index.collapsed.has(parent)) return;
       const rows = [...(index.children.get(parent) ?? [])].filter(id => this.branches.isVisible(id));
+      const p = changed.has(parent) ? rect(parent) : null;
+      if (p) for (const child of rows) {
+        const r = rect(child);
+        // Growing labels can intersect their own children as well as neighboring subtrees.
+        if (r && movable(child) && r.x < p.x + p.width + gap && r.x + r.width > p.x &&
+            r.y < p.y + p.height + gap && r.y + r.height > p.y - gap) {
+          shift(child, p.x + p.width + gap - r.x, 0); affected.add(child);
+        }
+      }
       for (const child of rows) if (affected.has(child)) place(child);
       // A locked branch anchors its whole subtree. Move the changed branch around it instead.
       const locked = rows.filter(id => !movable(id)).flatMap(contour);
