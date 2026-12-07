@@ -261,6 +261,11 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
           }
         }
       }, 'study-migration')
+      // Draft restoration and migration can add branches after the room's initial sync.
+      // Reuse the idempotent opening repair before publishing the checkpoint.
+      await document.fonts.ready
+      if (lifetime.signal.aborted) return
+      canvas.repairBranchOverlaps()
       document.getElementById('board')!.inert = false
       initialized = true; send('ready', { report, converterVersion: STUDY_CONVERTER_VERSION }); checkpoint(); emitPins()
     } catch (error) { send('error', { error: String(error) }) }

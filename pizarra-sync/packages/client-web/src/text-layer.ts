@@ -1,5 +1,5 @@
 import { installSpelling } from './spelling';
-import { BranchLayer } from './branch-layer';
+import { BranchLayer, type BranchRect } from './branch-layer';
 import { paintStudy } from "./study-render";
 import { studyPdfRuns } from './study-pdf-link';
 // src/text-layer.ts — the board's text objects as an HTML overlay (display boxes + the editor).
@@ -88,6 +88,8 @@ import type * as Y from "yjs";
 
 /** Automatic geometry belongs to the local edit's undo step. */
 export const BRANCH_LAYOUT_ORIGIN = Symbol("branch-layout-edit");
+// Opening an older board is maintenance, not an undoable user action.
+const BRANCH_REPAIR_ORIGIN = Symbol("branch-layout-repair");
 
 /** How far outside a shape's edge its connector attach dots float, in screen px. The dot is what the
  *  user aims at, so the canvas's snap test measures from here too (see snapConnectorEnd). */
@@ -507,9 +509,8 @@ export class TextLayer {
     opts.container.appendChild(this.root);
     this.branches = new BranchLayer({
       doc: opts.doc, root: this.root, camera: opts.camera,
-      bounds: id => this.worldRectOf(id, true),
+      bounds: id => this.branchBounds(id, true),
       activate: id => this.toggleBranch(id),
-      navigate: id => this.toggleBranch(id, true),
       expand: id => this.expandBranch(id),
       isDragging: () => this.moveState !== null,
       selectEdge: () => { this.commit(); this.clearSelection(); },
@@ -523,7 +524,7 @@ export class TextLayer {
     window.addEventListener('pointercancel', this.onLinkUp, true);
     this.observer = (events, transaction): void => {
       // Only the author of a structural/content change may resolve its collisions.
-      // Rendering, remote updates, undo and manual geometry never write layout transactions.
+      // Rendering, remote updates, undo and manual movement never write layout transactions.
       const changed = new Set<string>(), attached = new Set<string>(), expanded = new Set<string>();
       const previous = new Map<string, { width: number; height: number }>();
       if (transaction.local && transaction.origin === null && !this.arrangingBranches) {
@@ -547,6 +548,7 @@ export class TextLayer {
             const size = old ? this.branchSize(old) : undefined;
             const mounted = this.sizes.get(id);
             if (size) previous.set(id, size);
+            else if (old?.type === "image") previous.set(id, { width: old.width, height: old.height });
             else if (mounted) previous.set(id, { width: mounted.w, height: mounted.h });
           }
         }
@@ -554,13 +556,13 @@ export class TextLayer {
       this.invalidate(events);
       this.render();
       for (const [id, before] of previous) {
-        const obj = this.readObj(id);
-        const after = (obj && this.branchSize(obj)) || this.worldRectOf(id);
+        const after = this.branchBounds(id);
         if (after && (after.width > before.width + .01 || after.height > before.height + .01)) changed.add(id);
       }
       for (const id of expanded) for (const child of this.branches.index.descendants(id))
         if (this.branches.isVisible(child)) changed.add(child);
       if (changed.size) this.arrangeBranches(changed, attached);
+      this.flushBranchLayoutsSoon();
     };
     this.objects.observeDeep(this.observer);
     // Z-order lives in the `order` array, which can change WITHOUT touching the objects map (a
@@ -614,7 +616,45 @@ export class TextLayer {
   }
 
   private arrangingBranches = false;
-  private readonly branchSizes = new WeakMap<object, { width: number; height: number }>();
+  private destroyed = false;
+  private branchFlushQueued = false;
+  private readonly pendingBranchLayouts = new Map<symbol, { changed: Set<string>; attached: Set<string> }>();
+  private branchSizes = new WeakMap<object, { width: number; height: number }>();
+
+  /** One world-space contour for both connectors and collision clearance, even off screen. */
+  branchBounds(id: string, includeHidden = false): BranchRect | null {
+    const r = this.worldRectOf(id, includeHidden), obj = this.readObj(id);
+    if (!r || !obj) return null;
+    if (this.edit?.id === id) return r;
+    if (obj.type !== "text") return r;
+    const g = this.effectiveGeom(id, obj);
+    const size = this.branchSize(g.width === obj.width && g.fontSize === obj.fontSize
+      ? obj : { ...obj, width: g.width, fontSize: g.fontSize });
+    // Boxed text may grow beyond its minimum stored height. Images remain fixed boxes.
+    return { ...r, width: size?.width ?? r.width,
+      height: size?.height ?? Math.max(r.height, this.sizes.get(id)?.h ?? 0) };
+  }
+
+  /** Explicit opening-time maintenance; remote renders never schedule repairs. */
+  repairBranchOverlaps(): void {
+    if (this.destroyed) return;
+    this.branchSizes = new WeakMap();
+    this.finishCameraMotion();
+    this.render();
+    this.arrangeBranches(new Set(this.branches.index.enabled), new Set(), BRANCH_REPAIR_ORIGIN);
+  }
+
+  private flushBranchLayoutsSoon(): void {
+    if (!this.pendingBranchLayouts.size || this.branchFlushQueued || this.destroyed) return;
+    this.branchFlushQueued = true;
+    queueMicrotask(() => {
+      this.branchFlushQueued = false;
+      if (this.destroyed) return;
+      const pending = [...this.pendingBranchLayouts];
+      this.pendingBranchLayouts.clear();
+      for (const [origin, { changed, attached }] of pending) this.arrangeBranches(changed, attached, origin);
+    });
+  }
 
   /** Plain text contours must not depend on zoom or whether the viewport mounted the node. */
   private branchSize(obj: BoardObject): { width: number; height: number } | undefined {
@@ -628,16 +668,23 @@ export class TextLayer {
       whiteSpace: obj.width == null ? "pre" : "pre-wrap" });
     probe.innerHTML = runsToHtml(obj.runs);
     this.root.append(probe);
-    const size = { width: probe.offsetWidth, height: Math.max(obj.fontSize * 1.4, probe.offsetHeight) };
+    const size = { width: probe.offsetWidth, height: probe.offsetHeight || obj.fontSize * 1.3 };
     probe.remove();
     this.branchSizes.set(obj, size);
     return size;
   }
 
   /** Resolve actual visible contour intersections; never compact or recenter manual placement. */
-  private arrangeBranches(changed: Set<string>, attached = new Set<string>()): void {
-    if (this.arrangingBranches || this.edit || this.moveState || this.resizing ||
-        this.rotating || this.groupResize || this.groupRotate || this.groupPreview) return;
+  private arrangeBranches(changed: Set<string>, attached = new Set<string>(), origin = BRANCH_LAYOUT_ORIGIN): void {
+    if (this.arrangingBranches || this.destroyed) return;
+    if (this.edit || this.moveState || this.resizing ||
+        this.rotating || this.groupResize || this.groupRotate || this.groupPreview) {
+      const pending = this.pendingBranchLayouts.get(origin) ?? { changed: new Set<string>(), attached: new Set<string>() };
+      changed.forEach(id => pending.changed.add(id));
+      attached.forEach(id => pending.attached.add(id));
+      this.pendingBranchLayouts.set(origin, pending);
+      return;
+    }
     this.branches.sync();
     const index = this.branches.index, gap = 16;
     const moves = new Map<string, { dx: number; dy: number }>();
@@ -650,14 +697,13 @@ export class TextLayer {
     const movable = (id: string): boolean => [id, ...index.descendants(id)]
       .every(node => this.objects.get(node)?.get("locked") !== true);
     const rect = (id: string) => {
-      const r = this.worldRectOf(id);
+      const r = this.branchBounds(id);
       if (!r) return null;
       const obj = this.readObj(id);
       if (obj?.type === "text" && !obj.shape && !obj.bg && !obj.study && !runsToText(obj.runs).trim()) return null;
-      const size = obj ? this.branchSize(obj) : undefined;
       const offset = moves.get(id);
       return { x: r.x + (offset?.dx ?? 0), y: r.y + (offset?.dy ?? 0),
-        width: (size?.width ?? r.width) + (index.enabled.has(id) ? 34 : 0), height: size?.height ?? r.height };
+        width: r.width + (index.enabled.has(id) ? 34 : 0), height: r.height };
     };
     const shift = (id: string, dx: number, dy: number): void => {
       if (!movable(id)) return;
@@ -703,7 +749,7 @@ export class TextLayer {
         const dy = clearance(contour(child), locked);
         if (dy > .01) shift(child, 0, dy);
       }
-      rows.sort((a, b) => (rect(a)?.y ?? 0) - (rect(b)?.y ?? 0) || a.localeCompare(b));
+      rows.sort((a, b) => (rect(a)?.y ?? 0) - (rect(b)?.y ?? 0) || (a < b ? -1 : a > b ? 1 : 0));
       const packed: { id: string; boxes: ReturnType<typeof contour> }[] = [];
       for (const child of rows) {
         const obstacles = packed.filter(previous => affected.has(previous.id) || affected.has(child)).flatMap(previous => previous.boxes);
@@ -722,7 +768,7 @@ export class TextLayer {
       this.opts.doc.transact(() => {
         for (const [id, { dx, dy }] of moves)
           if (Math.abs(dx) > .01 || Math.abs(dy) > .01) translateObjects(this.opts.doc, [id], dx, dy);
-      }, BRANCH_LAYOUT_ORIGIN);
+      }, origin);
     } finally { this.arrangingBranches = false; }
   }
 
@@ -794,6 +840,7 @@ export class TextLayer {
     this.renderedCamera = { ...this.opts.camera() };
     this.updateBranchDraft();
     this.branches.layout();
+    this.flushBranchLayoutsSoon();
     if (this.remoteEdits.size) this.renderRemoteEdits();
     if (selectionChanged) { this.refreshSelectionChrome(); this.opts.onSelectionChange?.(); }
   }
@@ -2046,7 +2093,7 @@ export class TextLayer {
   // ---- editing ----
 
   /** Toggle a single ordinary element; empty branches open the existing focused editor. */
-  toggleBranch(id?: string, focus = false): void {
+  toggleBranch(id?: string): void {
     if (!id) {
       if (this.selected.size !== 1) return;
       id = [...this.selected][0]!;
@@ -2064,20 +2111,11 @@ export class TextLayer {
     const children = this.branches.index.children.get(id) ?? [];
     const open = children.length > 0 && !this.branches.index.collapsed.has(id);
     this.opts.doc.transact(() => {
-      if (focus) {
-        const path = new Set([id!]);
-        let parent = this.branches.index.parents.get(id!);
-        while (parent) { path.add(parent); parent = this.branches.index.parents.get(parent); }
-        for (const node of this.branches.index.children.keys()) {
-          const other = this.objects.get(node);
-          if (!path.has(node) && other?.get("locked") !== true) other?.set("branchCollapsed", true);
-        }
-      }
       map.set("branchEnabled", true);
       map.set("branchCollapsed", open);
     });
     if (!children.length) {
-      const p = this.worldRectOf(id);
+      const p = this.branchBounds(id);
       if (!p) return;
       const obj = this.readObj(id);
       this.openEditor({
@@ -2106,16 +2144,16 @@ export class TextLayer {
     const map = this.objects.get(id);
     if (!map || map.get("locked") === true || map.get("type") === "connector" || !this.branches.isVisible(id)) return;
     if (this.edit) this.commit();
-    const p = this.worldRectOf(id, true);
+    const p = this.branchBounds(id, true);
     if (!p) return;
     const children = this.branches.index.children.get(id) ?? [];
     const rows = children.flatMap((child) => {
-      const rect = this.worldRectOf(child, true);
+      const rect = this.branchBounds(child, true);
       return rect ? [rect] : [];
     });
     const columnX = rows.length ? Math.min(...rows.map(r => r.x)) : p.x + p.width + 170;
     const descendants = [...this.branches.index.descendants(id)].flatMap((child) => {
-      const rect = this.worldRectOf(child);
+      const rect = this.branchBounds(child);
       return rect && rect.x < columnX + 180 && rect.x + rect.width > columnX ? [rect] : [];
     });
     this.branches.clearEdge();
@@ -5253,6 +5291,8 @@ export class TextLayer {
   }
 
   destroy(): void {
+    this.destroyed = true;
+    this.pendingBranchLayouts.clear();
     this.disposeSpelling?.();
     window.removeEventListener("pointermove", this.onGroupResizeMove);
     window.removeEventListener("pointerup", this.onGroupResizeUp);

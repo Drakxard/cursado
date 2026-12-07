@@ -47,7 +47,7 @@ jobs:
         env:
           VITE_WORKER_HOST: 127.0.0.1:8787
       - run: pnpm exec playwright install --with-deps chromium
-      - name: Hermanos, hijos, navegacion, arrastre y deshacer
+      - name: Activacion explicita, imagenes altas, reapertura, sincronizacion y deshacer
         run: pnpm exec playwright test --config playwright.branches.config.ts --reporter=list,html
       - uses: actions/upload-artifact@v4
         if: always()

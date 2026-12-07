@@ -1678,6 +1678,17 @@ const autoFitEnabled =
 const restoredView = canvas.restoreSavedView();
 let didInitialFit = restoredView;
 let userMovedViewport = false;
+const repairedBranchDocs = new WeakSet<Y.Doc>();
+const repairInitialBranches = (synced = provider.synced): void => {
+  if (!synced || repairedBranchDocs.has(ydoc)) return;
+  const initialDoc = ydoc, initialCanvas = canvas;
+  repairedBranchDocs.add(initialDoc);
+  void document.fonts.ready.then(() => {
+    if (ydoc === initialDoc && canvas === initialCanvas) initialCanvas.repairBranchOverlaps();
+  });
+};
+onProvider("sync", repairInitialBranches);
+repairInitialBranches();
 const markViewportMoved = (): void => {
   userMovedViewport = true;
 };

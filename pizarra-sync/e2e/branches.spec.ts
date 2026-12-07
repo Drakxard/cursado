@@ -46,8 +46,8 @@ test("moving a selected subtree preserves its internal fold states and undoes as
   await a.close();
 });
 
-async function seed(page: Page, rows: Record<string, unknown>[] = []) {
-  await page.evaluate((rows) => {
+async function seed(page: Page, rows: Record<string, unknown>[] = [], origin?: string) {
+  await page.evaluate(({ rows, origin }) => {
     const { doc } = (window as any).__komuboard,
       objects = doc.getMap("objects"),
       MapType = objects.constructor;
@@ -66,8 +66,8 @@ async function seed(page: Page, rows: Record<string, unknown>[] = []) {
         objects.set(row.id, map);
         doc.getArray("order").push([row.id]);
       }
-    });
-  }, rows);
+    }, origin ?? null);
+  }, { rows, origin });
 }
 async function select(page: Page, id = "root") {
   await page.evaluate((id) => (window as any).__komuboard.canvas.selectById(id), id);
@@ -267,7 +267,7 @@ test("arrows navigate siblings, ancestors and folded descendants without moving 
   } finally { await a.close(); }
 });
 
-test("hover traversal folds the previous branch and reveals only the next level on return", async ({ browser }) => {
+test("explicit branch clicks preserve the other open subbranches", async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-hover-path"), { viewport: { width: 2200, height: 1300 } });
   try {
     await seed(a.page, [
@@ -276,18 +276,17 @@ test("hover traversal folds the previous branch and reveals only the next level 
       { id: "second", x: 390, y: 260, runs: [{ text: "Segunda" }], branchParent: "root", branchCollapsed: true },
       { id: "second-detail", x: 650, y: 260, runs: [{ text: "Detalle dos" }], branchParent: "second" },
     ]);
-    await toggle(a.page, "first").hover();
+    await toggle(a.page, "first").click();
     await expect(a.page.locator('.komu-text[data-id="first-detail"]')).toBeVisible();
-    await toggle(a.page, "second").hover();
+    await toggle(a.page, "second").click();
     await expect(a.page.locator('.komu-text[data-id="second-detail"]')).toBeVisible();
-    await expect(a.page.locator('.komu-text[data-id="first-detail"]')).toHaveCount(0);
-    await toggle(a.page).hover();
+    await expect(a.page.locator('.komu-text[data-id="first-detail"]')).toBeVisible();
+    await toggle(a.page).click();
     await expect(toggle(a.page)).toHaveText(">");
-    await a.page.mouse.move(20, 300);
-    await toggle(a.page).hover();
+    await toggle(a.page).click();
     await expect(toggle(a.page)).toHaveText("<");
-    await expect(toggle(a.page, "first")).toHaveText(">");
-    await expect(toggle(a.page, "second")).toHaveText(">");
+    await expect(toggle(a.page, "first")).toHaveText("<");
+    await expect(toggle(a.page, "second")).toHaveText("<");
   } finally { await a.close(); }
 });
 
@@ -834,7 +833,7 @@ test("pasted shapes, notes, stamps and ink can be children without inserting cli
   } finally { await a.close(); }
 });
 
-test("hover and keyboard focus toggle once without changing the camera, including an empty branch", async ({ browser }) => {
+test("hover and focus are inert; click, Enter and Space toggle once without changing the camera", async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-hover"));
   try {
     await seed(a.page, [{ id: "child", x: 390, y: 160, runs: [{ text: "Detalle" }], branchParent: "root" }]);
@@ -844,18 +843,23 @@ test("hover and keyboard focus toggle once without changing the camera, includin
       return { scale: stage.scaleX(), x: stage.x(), y: stage.y() };
     });
     const original = await camera();
+    const before = await objJSON(a.page, "root");
     await toggle(a.page).hover();
-    await expect(toggle(a.page)).toHaveText("<");
-    await a.page.waitForTimeout(850); // A still pointer must not repeatedly toggle after relayout.
-    await expect(toggle(a.page)).toHaveText("<");
-    expect(await camera()).toEqual(original);
-    await a.page.mouse.move(5, 250);
-    await toggle(a.page).hover();
+    await a.page.waitForTimeout(850); // Exceed the removed 400 ms dwell timer.
     await expect(toggle(a.page)).toHaveText(">");
-    await a.page.mouse.move(5, 250);
     await toggle(a.page).focus();
+    await a.page.waitForTimeout(850);
+    expect(await objJSON(a.page, "root")).toEqual(before);
+    await expect(toggle(a.page)).toHaveText(">");
+    await toggle(a.page).press("Enter");
     await expect(toggle(a.page)).toHaveText("<");
     await expect(toggle(a.page)).toBeFocused();
+    await toggle(a.page).press("Space");
+    await expect(toggle(a.page)).toHaveText(">");
+    await toggle(a.page).click();
+    await expect(toggle(a.page)).toHaveText("<");
+    await a.page.waitForTimeout(850);
+    await expect(toggle(a.page)).toHaveText("<");
     expect(await camera()).toEqual(original);
     await a.page.keyboard.press("Tab");
     await a.page.evaluate(() => {
@@ -1317,6 +1321,109 @@ test("manual sibling placement keeps the exact drop and new rows ignore distant 
     expect(draft.rect.y).toBeLessThan(350);
     await editor(a.page).press("Escape");
   } finally { await a.close(); }
+});
+
+test("tall image and wide exercise stay separated and the block follows their full height across zoom", async ({ browser }, testInfo) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-tall-image"), { viewport: { width: 2200, height: 1800 } });
+  try {
+    await a.page.route("**/img/missing.png", route => route.fulfill({
+      contentType: "image/svg+xml",
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="800"><rect x="1" y="1" width="238" height="798" rx="8" fill="#caffb9" stroke="#333"/><g font-family="Arial" font-size="22" fill="#333"><text x="25" y="32">año   ganancias</text>${Array.from({ length: 23 }, (_, i) => `<text x="25" y="${64 + i * 32}">${1980 + i}     ${(2 + i / 10).toFixed(2)}</text>`).join("")}</g></svg>`,
+    }));
+    await a.page.waitForFunction(() => (window as any).__komuboard.provider.synced);
+    await a.page.evaluate(() => document.fonts.ready.then(() => undefined));
+    // Imported geometry can already overlap; bypass local attachment layout for this fixture.
+    await seed(a.page, [
+      { id: "table", type: "image", x: 390, y: 100, width: 240, height: 800, src: "missing.png", branchParent: "root" },
+      { id: "exercise", x: 390, y: 300, width: 850, height: 20,
+        runs: [{ text: "Ganancias anuales por acción.\nSuavizar la serie y comparar los resultados.\nEstimar el año siguiente." }], branchParent: "root" },
+      { id: "detail", x: 1400, y: 300, runs: [{ text: "Conclusión" }], branchParent: "exercise" },
+    ], "legacy-fixture");
+    await toggle(a.page).click();
+    await toggle(a.page).click();
+    expect((await objJSON(a.page, "table"))?.y).toBe(100);
+    expect((await objJSON(a.page, "exercise"))?.y).toBe(916);
+    expect((await objJSON(a.page, "detail"))?.y).toBe(916);
+    const geometry = await Promise.all(["table", "exercise", "detail"].map(id => objJSON(a.page, id)));
+    for (const scale of [1, .6, 1.4]) {
+      await a.page.evaluate(scale => {
+        const { stage, viewport } = (window as any).__komuboard.canvas;
+        stage.scale({ x: scale, y: scale }); stage.position({ x: 20, y: 20 }); viewport.scheduleSync(true);
+      }, scale);
+      await expect(a.page.locator(".text-layer")).not.toHaveAttribute("data-camera-motion");
+      const table = (await a.page.locator('.komu-image[data-id="table"]').boundingBox())!;
+      const exercise = (await a.page.locator('.komu-text[data-id="exercise"]').boundingBox())!;
+      expect(exercise.y - table.y - table.height).toBeCloseTo(16 * scale, 0);
+      const edge = await a.page.locator('[data-branch-edge="root"]').evaluate(el => {
+        const values = el.getAttribute("d")!.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+        const svg = (el as SVGPathElement).ownerSVGElement!.getBoundingClientRect();
+        return { x: svg.x + values[4]!, top: svg.y + values[5]!, bottom: svg.y + values[7]! };
+      });
+      expect(edge.x).toBeCloseTo(table.x - 10 * scale, 0);
+      expect(edge.top).toBeCloseTo(table.y, 0);
+      // The unscaled contour uses integer DOM layout measurements; allow one world pixel.
+      expect(Math.abs(edge.bottom - exercise.y - exercise.height)).toBeLessThanOrEqual(scale + .5);
+      expect(await Promise.all(["table", "exercise", "detail"].map(id => objJSON(a.page, id)))).toEqual(geometry);
+    }
+    await a.page.screenshot({ path: testInfo.outputPath("tall-image-block.png") });
+    // Growing a fixed image pushes the following subtree, and belongs to the same undo step.
+    await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("table").set("height", 1000));
+    expect((await objJSON(a.page, "exercise"))?.y).toBe(1116);
+    expect((await objJSON(a.page, "detail"))?.y).toBe(1116);
+    await a.page.keyboard.press("Control+z");
+    expect(await Promise.all(["table", "exercise", "detail"].map(id => objJSON(a.page, id)))).toEqual(geometry);
+    await a.page.keyboard.press("Control+Shift+z");
+    expect((await objJSON(a.page, "exercise"))?.y).toBe(1116);
+  } finally { await a.close(); }
+});
+
+test("opening repairs legacy sibling overlaps once and remote rendering never repeats the repair", async ({ browser }) => {
+  const room = uniqueRoom("branch-opening-repair");
+  const a = await connectPeer(browser, room, { viewport: { width: 2200, height: 1500 } });
+  let b: Awaited<ReturnType<typeof connectPeer>> | undefined;
+  try {
+    await a.page.waitForFunction(() => (window as any).__komuboard.provider.synced);
+    await a.page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await seed(a.page, [
+      { id: "table", type: "image", x: 390, y: 100, width: 240, height: 800, src: "missing.png", branchParent: "root" },
+      { id: "exercise", x: 390, y: 300, width: 850, runs: [{ text: "Enunciado" }], branchParent: "root" },
+      { id: "hidden", x: 1400, y: 300, runs: [{ text: "Detalle" }], branchParent: "exercise" },
+      { id: "distant", x: 390, y: 2500, runs: [{ text: "Conservar espacio libre" }], branchParent: "root" },
+      { id: "unrelated", x: 1800, y: 100, runs: [{ text: "Otra rama" }], branchEnabled: true },
+    ], "legacy-fixture");
+    await a.page.evaluate(() => {
+      const { doc } = (window as any).__komuboard;
+      doc.transact(() => doc.getMap("objects").get("exercise").set("branchCollapsed", true), "legacy-fixture");
+      (window as any).openingLocalWrites = 0;
+      doc.getMap("objects").observeDeep((_events: any, tx: any) => {
+        if (tx.local) (window as any).openingLocalWrites++;
+      });
+    });
+    b = await connectPeer(browser, room, { viewport: { width: 2200, height: 1500 } });
+    await expect.poll(async () => (await objJSON(b!.page, "exercise"))?.y).toBe(916);
+    await expect.poll(async () => (await objJSON(a.page, "exercise"))?.y).toBe(916);
+    expect((await objJSON(a.page, "hidden"))?.y).toBe(916);
+    expect((await objJSON(a.page, "distant"))?.y).toBe(2500);
+    expect((await objJSON(a.page, "unrelated"))?.y).toBe(100);
+    expect(await a.page.evaluate(() => (window as any).openingLocalWrites)).toBe(0);
+    const stable = await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").toJSON());
+    const extraWrites = await b.page.evaluate(() => {
+      const { doc, canvas } = (window as any).__komuboard;
+      let writes = 0;
+      const observer = (_events: any, tx: any) => { if (tx.local) writes++; };
+      doc.getMap("objects").observeDeep(observer);
+      canvas.repairBranchOverlaps(); canvas.repairBranchOverlaps(); canvas.textLayer.render();
+      doc.getMap("objects").unobserveDeep(observer);
+      return writes;
+    });
+    expect(extraWrites).toBe(0);
+    await b.page.keyboard.press("Control+z"); // Opening maintenance must not enter the undo stack.
+    expect(await b.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").toJSON())).toEqual(stable);
+    await b.page.reload();
+    await b.page.waitForFunction(() => (window as any).__komuboard?.provider?.synced);
+    await b.page.evaluate(() => document.fonts.ready.then(() => undefined));
+    expect(await b.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").toJSON())).toEqual(stable);
+  } finally { await b?.close(); await a.close(); }
 });
 
 test("locked sibling contours remain anchored when growing content needs clearance", async ({ browser }) => {

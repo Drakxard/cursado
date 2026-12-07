@@ -2063,6 +2063,10 @@ export class BoardCanvas {
     return { selected: this.textLayer.studyContextIds(), index: this.textLayer.branches.index };
   }
 
+  repairBranchOverlaps(): void {
+    this.textLayer.repairBranchOverlaps();
+  }
+
   /** Plain Enter/Tab apply only to a single editable node in an existing tree. */
   createBranchNodeSelection(kind: "sibling" | "child"): boolean {
     const ids = [...new Set(this.selectionIds())];

@@ -21,7 +21,6 @@ interface BranchHost {
   camera(): Camera;
   bounds(id: string): BranchRect | null;
   activate(id: string): void;
-  navigate(id: string): void;
   expand(id: string): void;
   isDragging(): boolean;
   selectEdge(): void;
@@ -44,13 +43,11 @@ export class BranchLayer {
   exporting = false;
   private highlighted?: HTMLElement;
   private readonly buttons = new Map<string, HTMLButtonElement>();
-  private hoverId: string | undefined;
-  private hoverTimer: ReturnType<typeof setTimeout> | undefined;
   private dragHover: string | undefined;
   private dragTimer: ReturnType<typeof setTimeout> | undefined;
   private dropTarget: string | undefined;
   private dragActive = false;
-  /** Hover expansion is local preview until a destination is committed. */
+  /** Drag expansion is local preview until a destination is committed. */
   readonly expanded = new Set<string>();
   private dragRect?: BranchRect;
   private dragMoving = new Set<string>();
@@ -84,26 +81,8 @@ export class BranchLayer {
     return true;
   }
 
-  private clearHover(): void {
-    clearTimeout(this.hoverTimer);
-    this.hoverTimer = undefined;
-    this.hoverId = undefined;
-  }
-
-  private hover(id: string): void {
-    if (this.host.isDragging() || !this.host.canInteract() || this.hoverId === id) return;
-    this.clearHover();
-    this.hoverId = id;
-    this.hoverTimer = setTimeout(() => {
-      this.hoverTimer = undefined;
-      if (this.index.children.get(id)?.length && this.hoverId === id && !this.host.isDragging() && this.isVisible(id) &&
-        objectsMap(this.host.doc).get(id)?.get("locked") !== true) this.host.navigate(id);
-    }, 400);
-  }
-
   /** Pointer capture keeps DOM enter events on the canvas during a drag; hit-test controls in world space. */
   dragOver(_point: { x: number; y: number }, moving: Set<string>, rect?: BranchRect, _id?: string): void {
-    this.clearHover();
     this.dragActive = true;
     this.dragRect = rect;
     this.dragMoving = new Set(moving);
@@ -128,8 +107,6 @@ export class BranchLayer {
   endDrag(): void {
     clearTimeout(this.dragTimer);
     this.dragTimer = undefined;
-    // Holding still after a drop must not immediately toggle the destination closed.
-    this.hoverId = this.dragHover;
     this.dragHover = undefined;
     this.dropTarget = undefined;
     this.dragActive = false;
@@ -351,15 +328,15 @@ export class BranchLayer {
       if (!button) {
         button = document.createElement("button");
         this.buttons.set(id, button);
-        button.addEventListener("pointerenter", (e) => { if (e.pointerType !== "touch") this.hover(id); });
-        button.addEventListener("pointerleave", () => { if (this.hoverId === id) this.clearHover(); });
-        button.addEventListener("focus", () => this.hover(id));
-        button.addEventListener("blur", () => { if (this.hoverId === id) this.clearHover(); });
         button.addEventListener("pointerdown", (e) => { e.preventDefault(); e.stopPropagation(); });
+        button.addEventListener("keydown", (e) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          // Keep native button activation; Space must not start canvas panning.
+          e.stopPropagation();
+          if (e.repeat) e.preventDefault();
+        });
         button.addEventListener("click", (e) => {
           e.stopPropagation();
-          this.clearHover();
-          this.hoverId = id;
           if (this.host.canInteract()) this.host.activate(id);
         });
       }
@@ -380,9 +357,8 @@ export class BranchLayer {
     const seen = new Set(buttons);
     for (const [id, button] of this.buttons) if (!seen.has(button)) {
       button.remove(); this.buttons.delete(id);
-      if (this.hoverId === id) this.clearHover();
     }
-    // Reuse nodes so a layout cannot reset hover/focus or retrigger the action under a still pointer.
+    // Reuse nodes so layout preserves keyboard focus.
     buttons.forEach((button, i) => {
       if (this.controls.children[i] !== button) this.controls.insertBefore(button, this.controls.children[i] ?? null);
     });
@@ -400,7 +376,7 @@ export class BranchLayer {
   }
 
   destroy(): void {
-    this.clearHover(); this.endDrag();
+    this.endDrag();
     this.buttons.clear();
     this.host.root.removeEventListener("pointerdown", this.dismiss, true);
     this.root.remove();
