@@ -1602,14 +1602,21 @@ export class TextLayer {
     height?: number,
   ): void {
     const cam = this.opts.camera();
-    if (el.dataset.study) el.style.setProperty('--study-scale', String(cam.scale));
+    // Lay out shortcuts in world units and scale the finished box. Reflowing at
+    // fractional font sizes changes glyph/border rounding and can wrap a PDF
+    // name differently at each zoom level.
+    const shortcut = ["pdf", "board", "shortcut"].includes(el.dataset.study || "");
+    const scale = shortcut ? 1 : cam.scale;
+    if (shortcut) el.dataset.layoutScale = String(cam.scale);
+    else delete el.dataset.layoutScale;
+    if (el.dataset.study) el.style.setProperty('--study-scale', String(scale));
     el.style.left = `${x * cam.scale + cam.x}px`;
     el.style.top = `${y * cam.scale + cam.y}px`;
-    el.style.fontSize = `${fontSize * cam.scale}px`;
+    el.style.fontSize = `${fontSize * scale}px`;
     el.style.fontFamily = fontFamily;
     el.style.textAlign = align;
     if (width != null) {
-      el.style.width = `${width * cam.scale}px`;
+      el.style.width = `${width * scale}px`;
       el.style.whiteSpace = "pre-wrap";
     } else {
       el.style.width = "max-content";
@@ -1621,20 +1628,21 @@ export class TextLayer {
     const isSticky = el.classList.contains("sticky");
     const isShape = el.classList.contains("shape");
     const isImage = el.classList.contains("komu-image");
-    if (isShape) this.applyShapeMetrics(el, width, height, fontSize, cam.scale);
+    if (isShape) this.applyShapeMetrics(el, width, height, fontSize, scale);
     el.style.height = "";
     if ((isImage || ["youtube", "review", "important", "pdf", "board", "shortcut"].includes(el.dataset.study || "")) && height != null) {
       // An image is a fixed box (the <img> fills it via object-fit) — it needs a DEFINITE height,
       // not a content-growing min-height, or the box collapses and it's invisible + un-hittable.
-      el.style.height = `${height * cam.scale}px`;
+      el.style.height = `${height * scale}px`;
       el.style.minHeight = "";
     } else if (isShape && height != null) {
-      el.style.minHeight = `${height * cam.scale}px`;
+      el.style.minHeight = `${height * scale}px`;
     } else if (isSticky && width != null) {
-      el.style.minHeight = `${width * cam.scale}px`;
+      el.style.minHeight = `${width * scale}px`;
     } else {
       el.style.minHeight = "";
     }
+    if (shortcut) this.applyRotation(el, Number(el.dataset.layoutRotation || 0));
     // Record world-space size for hit-testing (offset* are screen px → divide by scale). Bulk callers
     // defer this into one post-write pass, and camera-only relayouts skip it — see measureMode.
     if (this.measureMode === "skip") return;
@@ -1647,6 +1655,7 @@ export class TextLayer {
 
   /** Measure one element's world size into `sizes` (offset* are screen px → divide by scale). */
   private recordSize(el: HTMLElement, width: number | undefined, scale: number): void {
+    if (el.dataset.layoutScale) scale = 1;
     const id = el.dataset.id;
     if (!id) return;
     const ow = el.offsetWidth;
@@ -1678,6 +1687,12 @@ export class TextLayer {
   /** Apply (or clear) a CSS rotation about the centre — used on a box and on its resize chrome so the
    *  two stay aligned. transform-origin centre keeps the box's centre fixed as it spins. */
   private applyRotation(el: HTMLElement, deg: number): void {
+    el.dataset.layoutRotation = String(deg);
+    if (el.dataset.layoutScale) {
+      el.style.transformOrigin = "0 0";
+      el.style.transform = `scale(${el.dataset.layoutScale})${deg ? ` translate(50%, 50%) rotate(${deg}deg) translate(-50%, -50%)` : ""}`;
+      return;
+    }
     el.style.transformOrigin = "center";
     el.style.transform = deg ? `rotate(${deg}deg)` : "";
   }
@@ -2884,6 +2899,10 @@ export class TextLayer {
   }
   selectedIds(): string[] {
     return [...this.selected];
+  }
+  studyContextIds(): string[] {
+    const id = this.edit?.id ?? this.edit?.branchParent;
+    return id ? [id] : this.selectedIds();
   }
   isSelected(id: string): boolean {
     return this.selected.has(id);
@@ -5064,6 +5083,49 @@ export class TextLayer {
   }
 
   /** Serialize the editor to runs and write it back to the doc (or discard/delete if empty). */
+  /** Commit before opening the reader, then restore the editor and its selection on return. */
+  suspendStudyEdit(): (() => void) | undefined {
+    const edit = this.edit;
+    if (!edit) return;
+    const selection = window.getSelection();
+    const offset = (node: Node | null, at: number) => {
+      if (!node || !edit.editable.contains(node)) return edit.editable.textContent?.length ?? 0;
+      const range = document.createRange();
+      range.selectNodeContents(edit.editable); range.setEnd(node, at);
+      return range.toString().length;
+    };
+    const anchor = offset(selection?.anchorNode ?? null, selection?.anchorOffset ?? 0);
+    const focus = offset(selection?.focusNode ?? null, selection?.focusOffset ?? 0);
+    const { el, editable, ...session } = edit;
+    const html = editable.innerHTML, scrollTop = editable.scrollTop, scrollLeft = editable.scrollLeft;
+    const previous = new Set(this.objects.keys());
+    this.commit();
+    const id = edit.id ? (this.objects.has(edit.id) ? edit.id : undefined) : [...this.objects.keys()].find(key => !previous.has(key) && this.objects.get(key)?.get('type') === 'text');
+    return () => {
+      if (this.edit) return;
+      if (id) {
+        if (!this.objects.has(id) || this.objects.get(id)?.get('locked') || this.remoteEditIds.has(id)) return;
+        this.beginEdit(id);
+      } else this.openEditor({ ...session, id: null }, html);
+      const resumed = this.edit as EditSession | null;
+      if (!resumed) return;
+      const point = (at: number): [Node, number] => {
+        const walker = document.createTreeWalker(resumed.editable, NodeFilter.SHOW_TEXT);
+        let node: Node | null;
+        while ((node = walker.nextNode())) {
+          const length = node.textContent?.length ?? 0;
+          if (at <= length) return [node, at];
+          at -= length;
+        }
+        return [resumed.editable, resumed.editable.childNodes.length];
+      };
+      const [a, ao] = point(anchor), [f, fo] = point(focus);
+      resumed.editable.focus();
+      window.getSelection()?.setBaseAndExtent(a, ao, f, fo);
+      resumed.editable.scrollTop = scrollTop; resumed.editable.scrollLeft = scrollLeft;
+    };
+  }
+
   commit(keepTool = false, cancelTool = false): void {
     clearTimeout(this.barTimer);
     this.barTimer = 0;

@@ -138,6 +138,7 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
         map.set('study', { ...study, pinned: key === id ? pinned : false })
     }
   })
+  let resumeReaderEdit: (() => void) | undefined
   const openContextPdf = () => {
     const objects = objectsMap(doc), { selected, index } = canvas.studyBranchContext()
     const nodeId = selected.length === 1 && (index.parents.has(selected[0]!) || index.enabled.has(selected[0]!)) ? selected[0] : undefined
@@ -145,7 +146,7 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
     const savedPosition = node?.get('branchPdfPosition') as { pdfId: string; hash: string } | undefined
     const position = savedPosition && typeof savedPosition.pdfId === 'string' && typeof savedPosition.hash === 'string' && savedPosition.hash.length <= 512 && /^#?page=[1-9]\d*&zoom=/.test(savedPosition.hash) ? savedPosition : undefined
     const isPdf = (id?: string) => id && (objects.get(id)?.get('study') as StudyAttachment | undefined)?.kind === 'pdf'
-    let pdfId = position && isPdf(position.pdfId) ? position.pdfId : undefined
+    let pdfId = position && isPdf(position.pdfId) ? position.pdfId : selected.length === 1 && isPdf(selected[0]) ? selected[0] : undefined
     let ancestor = nodeId
     while (ancestor && !pdfId) {
       if (isPdf(ancestor)) pdfId = ancestor
@@ -158,12 +159,14 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
       pdfId = pdfs.find(id => (objects.get(id)?.get('study') as StudyAttachment)?.pinned) ?? pdfs[0]
     }
     pdfId ??= [...objects].find(([, map]) => { const study = map.get('study') as StudyAttachment | undefined; return study?.kind === 'pdf' && study.pinned })?.[0]
-    if (!pdfId) return
+    if (!pdfId) return false
+    resumeReaderEdit = canvas.suspendStudyEdits()
     const study = objects.get(pdfId)!.get('study') as StudyAttachment
     if (nodeId && !study.pinned) pinPdf(pdfId, true)
     send('toggle-pdf', { reference: study.reference, nodeId, pdfId,
       readingPosition: position?.pdfId === pdfId ? position.hash : undefined,
       positionPinned: position?.pdfId === pdfId, canPin: !!node && node.get('locked') !== true })
+    return true
   }
   let imageIndex = 0, imageCount = 0, uploadFailure: UploadError | null = null
   async function uploadLegacy(item: any, data?: string) {
@@ -266,6 +269,9 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
   onWindow('message', event => {
     if (event.origin !== location.origin || event.source !== parent || event.data?.session !== session || event.data?.boardId !== boardId) return
     const data = event.data
+    if (data.type === 'study-board:reader-visibility' && data.visible === false) {
+      const resume = resumeReaderEdit; resumeReaderEdit = undefined; resume?.()
+    }
     if (data.type === 'study-board:checkpoint' && initialized) { canvas.finishStudyEdits(); checkpoint() }
     if (data.type === 'study-board:saved' && Number.isInteger(data.revision)) savedRevision = Math.max(savedRevision, Math.min(revision, data.revision))
     if (data.type === 'study-board:night-images' && ['auto', 'original', 'invert'].includes(data.mode)) { document.documentElement.dataset.nightImages = data.mode; localStorage.setItem('study-night-images', data.mode) }
@@ -460,8 +466,18 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
     if (event.data.type === 'study-board:open-finished') document.querySelectorAll('.study-opening').forEach(el => el.classList.remove('study-opening'))
   })
   onDocument('keydown', event => {
-    if ((event.target as Element)?.closest('input,textarea,select,[contenteditable],[role="textbox"]') || event.repeat || event.isComposing) return
-    if (event.key === '<' && !event.ctrlKey && !event.altKey && !event.metaKey) { event.preventDefault(); event.stopImmediatePropagation(); openContextPdf() }
+    if (event.key !== '<' || event.repeat || event.isComposing || event.altKey || event.metaKey) return
+    const target = event.target as Element
+    const editor = target?.closest('.komu-text-editor')
+    if (target?.closest('input,textarea,select,[contenteditable],[role="textbox"]') && !editor) return
+    if (event.ctrlKey) {
+      if (editor) {
+        event.preventDefault(); event.stopImmediatePropagation()
+        document.execCommand('insertText', false, '<')
+      }
+      return
+    }
+    if (openContextPdf()) { event.preventDefault(); event.stopImmediatePropagation() }
   }, true)
   const board = document.getElementById('board')!
   onBoard('dragover', event => {

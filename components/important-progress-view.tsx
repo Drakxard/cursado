@@ -233,6 +233,7 @@ interface CalendarEvent {
 interface TaskItem {
   alias?: string
   archivedAt?: string
+  autoArchive?: boolean
   startDate?: string
   dueDate?: string
   cooperation?: ImportantTask["cooperation"]
@@ -374,7 +375,7 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
       due.setDate(due.getDate() + (task.days ?? task.denominator - task.numerator))
       const start = new Date(due)
       start.setDate(start.getDate() - task.denominator)
-      return { cooperation: task.cooperation, id: task.id, text: task.text, alias: task.alias, archivedAt: task.archivedAt, startDate: task.startDate ?? formatDateForStorage(start), dueDate: task.dueDate ?? formatDateForStorage(due), url: task.url ?? "", topics: task.topics ?? [], topicBoardIds: task.topicBoardIds ?? [] }
+      return { cooperation: task.cooperation, id: task.id, text: task.text, alias: task.alias, archivedAt: task.archivedAt, autoArchive: task.autoArchive, startDate: task.startDate ?? formatDateForStorage(start), dueDate: task.dueDate ?? formatDateForStorage(due), url: task.url ?? "", topics: task.topics ?? [], topicBoardIds: task.topicBoardIds ?? [] }
     })
     const previous = baseline.current
     baseline.current = tasks
@@ -403,7 +404,7 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
     const denominator = Math.max(task.denominator, days, 1)
     const start = new Date(date)
     start.setDate(start.getDate() - denominator)
-    changeTask(task.id, { days, denominator, numerator: denominator - days, startDate: formatDateForStorage(start), dueDate: formatDateForStorage(date) })
+    changeTask(task.id, { days, denominator, numerator: denominator - days, startDate: formatDateForStorage(start), dueDate: formatDateForStorage(date), autoArchive: undefined })
     setCalendarSelection(null)
     setIsCalendarMode(false)
   }
@@ -836,6 +837,7 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
           <AlertDialogFooter>
             <AlertDialogCancel>Cancelar</AlertDialogCancel>
             {deleteTarget?.kind === "task" && !showArchived && <AlertDialogAction onClick={() => { archiveTask(deleteTarget.taskId); setDeleteTarget(null) }}>Archivar</AlertDialogAction>}
+            {deleteTarget?.kind === "task" && showArchived && <AlertDialogAction onClick={() => { changeTask(deleteTarget.taskId, { archivedAt: undefined, autoArchive: false }); setDeleteTarget(null) }}>Pasar a activo</AlertDialogAction>}
             <AlertDialogAction onClick={() => {
               if (!deleteTarget) return
               if (deleteTarget.kind === "task") removeImportantTask(deleteTarget.taskId)

@@ -80,6 +80,23 @@ test('manual and automatic archives persist with original dates and topic boards
   assert.equal(saved.find(task => task.id === 'old').dueDate, '2026-11-13')
   assert.deepEqual(saved.find(task => task.id === 'old').topicBoardIds, ['board-one'])
   assert.equal(saved.length, 3)
+  const archivedRow = page.getByRole('group', { name: 'Fila Vencido', exact: true })
+  await archivedRow.focus()
+  await page.keyboard.down('Enter')
+  await page.clock.runFor(700)
+  await page.keyboard.up('Enter')
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Pasar a activo', exact: true }).click()
+  await page.waitForFunction(() => {
+    const task = JSON.parse(window.saved).tasks.find(task => task.id === 'old')
+    return !task.archivedAt && task.autoArchive === false
+  })
+  await page.reload()
+  await open()
+  await page.clock.runFor(30000)
+  await page.getByRole('group', { name: 'Fila Vencido', exact: true }).waitFor()
+  const restored = await page.evaluate(() => JSON.parse(window.saved).tasks.find(task => task.id === 'old'))
+  assert.equal(restored.dueDate, '2026-11-13')
+  assert.deepEqual(restored.topicBoardIds, ['board-one'])
 })
 
 test('timeline groups dates, shows interval durations, keeps the view toggle in place and persists aliases', { timeout: 60000 }, async t => {

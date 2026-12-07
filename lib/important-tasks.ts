@@ -6,6 +6,7 @@ export type ImportantTask = {
   text: string
   alias?: string
   archivedAt?: string
+  autoArchive?: boolean
   startDate: string
   dueDate: string
   url: string
@@ -14,7 +15,7 @@ export type ImportantTask = {
 }
 
 export function archiveExpiredImportantTask(task: ImportantTask, today = new Date()): ImportantTask {
-  if (task.archivedAt) return task
+  if (task.archivedAt || task.autoArchive === false) return task
   const [year, month, date] = task.dueDate.split("-").map(Number)
   const now = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())
   if (now - Date.UTC(year, month - 1, date) < 2 * 86400000) return task
@@ -49,6 +50,7 @@ export async function readImportantTasks(root: FileSystemDirectoryHandle, requir
   if (data.version !== 1 || !Array.isArray(data.tasks) || !data.tasks.every((task: ImportantTask) =>
     task && typeof task.id === "string" && typeof task.text === "string" &&
     (task.alias === undefined || typeof task.alias === "string") &&
+    (task.autoArchive === undefined || typeof task.autoArchive === "boolean") &&
     (task.archivedAt === undefined || (typeof task.archivedAt === "string" && Number.isFinite(Date.parse(task.archivedAt)))) &&
     /^\d{4}-\d{2}-\d{2}$/.test(task.startDate) && /^\d{4}-\d{2}-\d{2}$/.test(task.dueDate) &&
     typeof task.url === "string" && Array.isArray(task.topics) && task.topics.every(topic => typeof topic === "string") &&

@@ -135,12 +135,31 @@ test('tree nodes retain independent PDF source positions and restore them before
   await expect.poll(() => reader.evaluate(() => window.context.nodeId)).toBe(pdfId)
   assert.equal(await reader.evaluate(() => window.context.canPin),true)
   await reader.locator('body').press('<')
-  await open('topic-a'); await expect(pdf).toBeVisible()
+  await engine(page).evaluate(() => window.__komuboard.canvas.textLayer.beginEdit('topic-a'))
+  const topicEditor = engine(page).locator('.komu-text-editor [contenteditable=true],.komu-text-editor[contenteditable=true]')
+  await topicEditor.fill('Tema editado ')
+  await topicEditor.press('Control+<')
+  await expect(topicEditor).toHaveText('Tema editado <')
+  await expect(pdf).not.toBeVisible()
+  await topicEditor.press('Home')
+  await topicEditor.press('Shift+ArrowRight')
+  await topicEditor.press('Shift+ArrowRight')
+  await topicEditor.press('Shift+ArrowRight')
+  await topicEditor.press('Shift+ArrowRight')
+  await topicEditor.press('<')
+  await expect(pdf).toBeVisible()
+  await expect(engine(page).locator('.komu-text-editor')).toHaveCount(0)
+  assert.equal(await engine(page).evaluate(() => window.__komuboard.doc.getMap('objects').get('topic-a').get('runs').map(run => run.text).join('')), 'Tema editado <')
   await expect.poll(() => engine(page).evaluate(id => window.__komuboard.doc.getMap('objects').get(id).get('study').pinned, pdfId)).toBe(true)
   await reader.evaluate(() => { window.retainedSource = 'same PDF';window.pinAt('#page=2&zoom=125,0,420') })
   const position = id => engine(page).evaluate(id => window.__komuboard.doc.getMap('objects').get(id).get('branchPdfPosition'), id)
   await expect.poll(() => position('topic-a')).toEqual({pdfId,hash:'#page=2&zoom=125,0,420'})
   await reader.locator('body').press('<')
+  await expect(topicEditor).toBeFocused()
+  assert.equal(await engine(page).evaluate(() => window.getSelection().toString()), 'Tema')
+  await page.keyboard.insertText('Nuevo')
+  await expect(topicEditor).toHaveText('Nuevo editado <')
+  await topicEditor.press('Escape')
   await open('topic-b'); await expect(pdf).toBeVisible()
   await expect.poll(() => reader.evaluate(() => window.context.positionPinned)).toBe(false)
   await reader.evaluate(() => window.pinAt('#page=5&zoom=100,0,180'))
@@ -443,6 +462,46 @@ test('diagram chooser previews PlantUML, handles errors, cancels and imports int
   assert.equal(lateImporterRequests, 0, 'inserting and editing diagrams must not fetch a lazy importer')
 })
 
+test('shortcut typography keeps its line breaks and proportions across zoom levels', { timeout: 60000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
+  const context = await browser.newContext(); await fixture(context)
+  const page = await context.newPage()
+  await page.goto(origin + '/study-fixture?board=first'); await loaded(page)
+  await page.getByRole('button', { name: 'Aceptar', exact: true }).click()
+  const ids = await engine(page).evaluate(() => {
+    const doc = window.__komuboard.doc, objects = doc.getMap('objects')
+    const pdf = [...objects.values()].find(map => map.get('study')?.kind === 'pdf')
+    const board = new pdf.constructor()
+    for (const [key, value] of pdf.entries()) board.set(key, structuredClone(value))
+    board.set('id', 'zoom-board'); board.set('study', { kind: 'board', reference: { boardId: 'target', name: 'Destino' } })
+    objects.set('zoom-board', board); doc.getArray('order').push(['zoom-board'])
+    for (const item of [pdf, board]) {
+      item.set('runs', [{ text: 'U8-Series-cronol_gicas.pdf' }]); item.set('width', 310)
+      item.set('x', 30); item.set('y', item === pdf ? 30 : 140)
+    }
+    return [pdf.get('id'), 'zoom-board']
+  })
+  const measurements = []
+  for (const zoom of [1, .56, .39, .17, 1.37]) {
+    await engine(page).evaluate(zoom => window.__komuboard.canvas.restoreStudyView({ x: 100, y: 100, zoom }), zoom)
+    await engine(page).evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    measurements.push(await engine(page).evaluate(({ ids, zoom }) => ids.map(id => {
+      const el = document.querySelector(`.komu-text[data-id="${id}"]:not(.komu-text-editor)`)
+      const range = document.createRange(); range.selectNodeContents(el)
+      const rects = [...range.getClientRects()].filter(rect => rect.width > 0)
+      return { lines: new Set(rects.map(rect => Math.round(rect.top * 100) / 100)).size,
+        font: getComputedStyle(el).fontSize, width: el.getBoundingClientRect().width / zoom,
+        height: el.getBoundingClientRect().height / zoom }
+    }), { ids, zoom }))
+  }
+  for (const sample of measurements.slice(1)) sample.forEach((item, index) => {
+    assert.equal(item.lines, measurements[0][index].lines)
+    assert.equal(item.font, measurements[0][index].font)
+    assert.ok(Math.abs(item.width - measurements[0][index].width) < .1)
+    assert.ok(Math.abs(item.height - measurements[0][index].height) < .1)
+  })
+})
+
 test('PDF names open on one click and restore their destination after native text editing', { timeout: 60000 }, async t => {
   const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
   const context = await browser.newContext(); await fixture(context)
@@ -465,16 +524,19 @@ test('PDF names open on one click and restore their destination after native tex
   await editor.fill('Mi resumen de ecuaciones')
   // Open from the active editor before focus can leave the iframe. It must
   // synchronously finish editing so no enlarged duplicate survives the reader.
-  const editingAfterOpen = await engine(page).evaluate(id => {
-    document.dispatchEvent(new CustomEvent('study-open-pdf', { detail: { id } }))
-    return window.__komuboard.canvas.textLayer.isEditing()
-  }, id)
-  assert.equal(editingAfterOpen, false)
+  await editor.press('<')
+  assert.equal(await engine(page).evaluate(() => window.__komuboard.canvas.textLayer.isEditing()), false)
   await expect(page.getByTitle('Lector de PDF de la pizarra')).toBeVisible()
   await expect(engine(page).locator('.komu-text-editor')).toHaveCount(0)
   const firstReader = page.frames().find(frame => frame.url().includes('mode=reader'))
   await firstReader.locator('body').press('Escape')
   await expect(page.getByTitle('Lector de PDF de la pizarra')).toHaveCount(0)
+  await expect(editor).toBeFocused()
+  await expect(editor).toHaveText('Mi resumen de ecuaciones')
+  await page.keyboard.insertText('!')
+  await expect(editor).toHaveText('Mi resumen de ecuaciones!')
+  await editor.press('Backspace')
+  await editor.press('Escape')
   const widths = []
   for (const zoom of [.17, .7]) {
     await engine(page).evaluate(zoom => window.__komuboard.canvas.restoreStudyView({ x: 200, y: 200, zoom }), zoom)

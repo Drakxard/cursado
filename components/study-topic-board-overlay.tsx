@@ -302,6 +302,7 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
     }
   }, [session, boardId, rootHandle])
   useEffect(() => {
+    send('reader-visibility', { visible: readerVisible })
     readerFrame.current?.contentWindow?.postMessage({ type: 'board-library:reader-visibility', session, boardId, visible: readerVisible }, location.origin)
     if (readerVisible && !readerLoading) readerFrame.current?.focus()
   }, [readerVisible, reader, readerLoading, session, boardId])

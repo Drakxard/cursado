@@ -2057,7 +2057,7 @@ export class BoardCanvas {
   }
 
   studyBranchContext() {
-    return { selected: this.textLayer.selectedIds(), index: this.textLayer.branches.index };
+    return { selected: this.textLayer.studyContextIds(), index: this.textLayer.branches.index };
   }
 
   /** Plain Enter/Tab apply only to a single editable node in an existing tree. */
@@ -3438,6 +3438,10 @@ export class BoardCanvas {
   finishStudyEdits(): void {
     this.suppressAutoSelect = true;
     try { this.textLayer.commit(); } finally { this.suppressAutoSelect = false; }
+  }
+  suspendStudyEdits(): (() => void) | undefined {
+    this.suppressAutoSelect = true;
+    try { return this.textLayer.suspendStudyEdit(); } finally { this.suppressAutoSelect = false; }
   }
 
   studyToolPreferences() {
