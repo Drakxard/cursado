@@ -1,8 +1,9 @@
 import { cachedArtifact } from './build-artifact-cache.mjs'
 import { spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+import { npmBuildEnvironment } from './vercel-command.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const source = path.join(root, 'pizarraproyecto-main')
@@ -14,6 +15,15 @@ await cachedArtifact({ root, name: 'pizarra',
   env: {},
   envFiles: ['pizarraproyecto-main/.env', 'pizarraproyecto-main/.env.local', 'pizarraproyecto-main/.env.production', 'pizarraproyecto-main/.env.production.local'],
   build: async () => {
+    // Install only on a cache miss; cached browser files need no Vite dependencies.
+    // Vercel always uses the lockfile, even if it restored older node_modules.
+    if (process.env.VERCEL || !existsSync(path.join(source, 'node_modules/vite/bin/vite.js'))) {
+      const install = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm',
+        ['ci', '--include=dev', '--prefer-offline', '--no-audit', '--no-fund'],
+        { cwd: source, env: npmBuildEnvironment(), stdio: 'inherit', shell: process.platform === 'win32' })
+      if (install.error) throw install.error
+      if (install.status !== 0) process.exit(install.status ?? 1)
+    }
     const result = spawnSync(process.execPath, [path.join(source, 'node_modules/typescript/bin/tsc'), '-b'], { cwd: source, stdio: 'inherit' })
     if (result.status !== 0) process.exit(result.status ?? 1)
     const build = spawnSync(process.execPath, [path.join(source, 'node_modules/vite/bin/vite.js'), 'build'], { cwd: source, stdio: 'inherit' })

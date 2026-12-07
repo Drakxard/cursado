@@ -13,7 +13,7 @@ export function runVercelCommand(mode) {
   const root = fileURLToPath(new URL('../', import.meta.url))
   const env = npmBuildEnvironment()
   const commands = mode === 'install'
-    ? [['ci', '--no-audit', '--no-fund'], ['--prefix', 'pizarraproyecto-main', 'ci', '--no-audit', '--no-fund']]
+    ? [['ci', '--prefer-offline', '--no-audit', '--no-fund']]
     : [['run', 'build']]
   for (const args of commands) {
     const result = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', args,

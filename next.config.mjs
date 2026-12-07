@@ -1,6 +1,10 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   skipTrailingSlashRedirect: true,
+  experimental: {
+    // Reuse compilation work from .next/cache on subsequent Vercel builds.
+    turbopackFileSystemCacheForBuild: true,
+  },
   outputFileTracingIncludes: {
     '/api/pdf-explanation': ['./node_modules/katex/dist/katex.min.css', './node_modules/katex/dist/fonts/*.woff2'],
   },
