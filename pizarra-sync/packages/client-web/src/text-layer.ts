@@ -541,7 +541,7 @@ export class TextLayer {
           if (event.changes.keys.has("branchParent") && map.get("branchParent")) {
             changed.add(id); attached.add(id);
           }
-          if (event.changes.keys.has("branchCollapsed") && map.get("branchCollapsed") === false) { changed.add(id); expanded.add(id); }
+          if (event.changes.keys.has("branchCollapsed") && event.changes.keys.get("branchCollapsed")?.oldValue !== false && map.get("branchCollapsed") === false) { changed.add(id); expanded.add(id); }
           if (["runs", "width", "height", "fontSize", "fontFamily", "shape", "study"].some(key => event.changes.keys.has(key))) {
             const old = this.objCache.get(id);
             const size = old ? this.branchSize(old) : undefined;
@@ -671,27 +671,33 @@ export class TextLayer {
       if (r && p && this.branches.isVisible(id)) shift(id, Math.max(0, p.x + p.width + 64 - r.x), 0);
     }
     const contour = (id: string) => visible(id).flatMap(node => { const r = rect(node); return r ? [r] : []; });
+    const clearance = (boxes: ReturnType<typeof contour>, obstacles: ReturnType<typeof contour>): number => {
+      let dy = 0, before: number;
+      do {
+        before = dy;
+        for (const a of obstacles) for (const b of boxes) {
+          if (a.x + a.width + gap <= b.x || b.x + b.width + gap <= a.x) continue;
+          if (b.y + dy < a.y + a.height + gap - .01 && b.y + b.height + dy > a.y - gap + .01)
+            dy = Math.max(dy, a.y + a.height + gap - b.y);
+        }
+      } while (dy > before + .01);
+      return dy;
+    };
     const place = (parent: string): void => {
       if (!this.branches.isVisible(parent) || index.collapsed.has(parent)) return;
-      const rows = [...(index.children.get(parent) ?? [])].filter(id => this.branches.isVisible(id))
-        .sort((a, b) => (rect(a)?.y ?? 0) - (rect(b)?.y ?? 0) || a.localeCompare(b));
+      const rows = [...(index.children.get(parent) ?? [])].filter(id => this.branches.isVisible(id));
       for (const child of rows) if (affected.has(child)) place(child);
+      // A locked branch anchors its whole subtree. Move the changed branch around it instead.
+      const locked = rows.filter(id => !movable(id)).flatMap(contour);
+      for (const child of rows) if (affected.has(child) && movable(child)) {
+        const dy = clearance(contour(child), locked);
+        if (dy > .01) shift(child, 0, dy);
+      }
+      rows.sort((a, b) => (rect(a)?.y ?? 0) - (rect(b)?.y ?? 0) || a.localeCompare(b));
       const packed: { id: string; boxes: ReturnType<typeof contour> }[] = [];
       for (const child of rows) {
-        const boxes = contour(child);
-        let dy = 0;
-        let before: number;
-        do {
-          before = dy;
-          for (const previous of packed) {
-            if (!affected.has(previous.id) && !affected.has(child)) continue;
-            for (const a of previous.boxes) for (const b of boxes) {
-              if (a.x + a.width + gap <= b.x || b.x + b.width + gap <= a.x) continue;
-              if (b.y + dy < a.y + a.height + gap - .01 && b.y + b.height + dy > a.y - gap + .01)
-                dy = Math.max(dy, a.y + a.height + gap - b.y);
-            }
-          }
-        } while (dy > before + .01);
+        const obstacles = packed.filter(previous => affected.has(previous.id) || affected.has(child)).flatMap(previous => previous.boxes);
+        const dy = clearance(contour(child), obstacles);
         if (dy > .01 && movable(child)) {
           shift(child, 0, dy); affected.add(child);
           // This branch may now push another overlapping contour further down.

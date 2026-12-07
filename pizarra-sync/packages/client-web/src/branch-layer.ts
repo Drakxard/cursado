@@ -115,7 +115,8 @@ export class BranchLayer {
         const id = target;
         this.dragTimer = setTimeout(() => {
           this.dragTimer = undefined;
-          if (this.dragHover === id && this.host.isDragging() && this.acceptsChildren(id, moving) && this.index.children.get(id)?.length)
+          if (this.dragHover === id && this.host.isDragging() && this.dragRect &&
+              this.targetAt(this.dragRect, this.dragMoving) === id && this.index.children.get(id)?.length)
             this.host.expand(id);
         }, 450);
       }
@@ -257,7 +258,7 @@ export class BranchLayer {
     const parent = this.index.parents.get(id);
     // Commit precisely the destination shown during the last drag update.
     const exclude = this.index.descendants(id); exclude.add(id);
-    const actual = this.dragRect ? this.targetAt(this.dragRect, this.dragMoving) : undefined;
+    const actual = this.dragRect ? this.targetAt(r, new Set([...this.dragMoving, ...exclude])) : undefined;
     const target = actual === this.dropTarget && actual && this.acceptsChildren(actual, exclude) ? actual : undefined;
     if (target && target !== parent) {
       if (setBranchParent(this.host.doc, id, target)) objectsMap(this.host.doc).get(target)?.set("branchCollapsed", false);

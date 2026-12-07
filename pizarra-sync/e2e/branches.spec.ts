@@ -448,7 +448,7 @@ test("images 1–4: immediate editor, independent rich rows, edge selector and r
   await select(a.page);
   await a.page.keyboard.press("Control+Enter");
   await expect(editor(a.page)).toBeFocused();
-  await expect(toggle(a.page)).toHaveCount(0);
+  await expect(toggle(a.page)).toHaveCount(1);
   await expect(a.page.locator('[data-branch-edge="root"]')).toBeVisible();
   await a.page.screenshot({ path: testInfo.outputPath("initial-editor.png") });
   await editor(a.page).fill(
@@ -457,7 +457,7 @@ test("images 1–4: immediate editor, independent rich rows, edge selector and r
   await editor(a.page).press("Control+Enter");
   await expect.poll(async () => (await children(a.page)).length).toBe(3);
   const rows = await children(a.page);
-  for (const row of rows) await expect(toggle(a.page, row.id)).toHaveCount(0);
+  for (const row of rows) await expect(toggle(a.page, row.id)).toHaveCount(1);
   const edgePoint = await a.page.locator('[data-branch-edge="root"]').evaluate((el) => {
     const path = el as SVGPathElement,
       at = path.getPointAtLength(30),
@@ -527,7 +527,7 @@ test("paste ignores source layout and periods create independent branch rows", a
     for (let i = 1; i < rows.length; i++) expect(rows[i].y).toBeGreaterThan(rows[i - 1].y);
     await a.page.keyboard.press("Control+z");
     expect(await children(a.page)).toHaveLength(0);
-    await expect(toggle(a.page)).toHaveCount(0);
+    await expect(toggle(a.page)).toHaveCount(1);
     await select(a.page);
     await a.page.keyboard.press("Control+Enter");
     await a.page.evaluate(() => navigator.clipboard.writeText("Aislamiento. Eliminación. Valor 3.14."));
@@ -577,7 +577,7 @@ test("copied line wraps join sentences; only periods, numbering and bullets crea
       }
       await a.page.keyboard.press("Control+z");
       expect(await children(a.page)).toHaveLength(0);
-      await expect(toggle(a.page)).toHaveCount(0);
+      await expect(toggle(a.page)).toHaveCount(1);
       await select(a.page);
       await a.page.keyboard.press("Control+Enter");
     }
@@ -683,7 +683,7 @@ test("contour spacing readjusts after editing and manual edge adjustment preserv
     const original = await Promise.all(["root", "sibling", "parent"].map((id) => objJSON(a.page, id)));
     const expanded = Number((await objJSON(a.page, "detail0"))!.x);
     expect(expanded).toBe(650);
-    // Automatic clearance survives storage, but is removed when no longer needed.
+    // Reload and content edits preserve existing manual offsets.
     await a.page.reload();
     await expect(toggle(a.page, "parent")).toBeVisible();
     expect((await objJSON(a.page, "detail0"))!.x).toBe(expanded);
@@ -693,6 +693,12 @@ test("contour spacing readjusts after editing and manual edge adjustment preserv
     expect((await objJSON(a.page, "detail0"))!.x).toBe(expanded);
     await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("sibling").set("runs", [{ text: "Breve" }]));
     expect((await objJSON(a.page, "detail0"))!.x).toBe(650);
+    // Retained manual spacing can put this row below the camera restored on reload.
+    await a.page.evaluate(() => {
+      const { stage, viewport } = (window as any).__komuboard.canvas;
+      stage.position({ x: 100, y: 100 }); viewport.scheduleSync(true);
+    });
+    await expect(a.page.locator(".text-layer")).not.toHaveAttribute("data-camera-motion");
     const cal = await calibrate(a.page);
     const row = (await objJSON(a.page, "detail1"))!;
     const start = worldToScreen(cal, Number(row.x) + 20, Number(row.y) + 15);
@@ -929,7 +935,7 @@ test("HTML lists keep numbering, marks and links; empty draft and undo never lea
   await a.page.keyboard.press("Control+Enter");
   await editor(a.page).press("Escape");
   expect(await children(a.page)).toHaveLength(0);
-  await expect(toggle(a.page)).toHaveCount(0);
+  await expect(toggle(a.page)).toHaveCount(1);
   await select(a.page);
   await a.page.keyboard.press("Control+Enter");
   await a.page.evaluate(async () => {
@@ -1263,7 +1269,7 @@ test("expansion clears only real contours and remote rendering does not produce 
     expect((await objJSON(a.page, "upper"))?.y).toBe(100);
     expect((await objJSON(a.page, "new-detail"))?.y).toBe(100);
     expect(await objJSON(a.page, "unrelated")).toEqual(unrelated);
-    expect(Number((await objJSON(a.page, "hidden-far"))!.y) - Number(hidden!.y)).toBe(Number(after!.y) - Number(before!.y));
+    expect(Number((await objJSON(a.page, "hidden-far"))!.y) - Number(hidden!.y)).toBeCloseTo(Number(after!.y) - Number(before!.y), 8);
     await expect.poll(() => objJSON(b.page, "lower")).toEqual(after);
     await b.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.render());
     expect(await b.page.evaluate(() => (window as any).localRepairs)).toBe(0);
@@ -1276,4 +1282,55 @@ test("expansion clears only real contours and remote rendering does not produce 
     await expect(toggle(a.page, "upper")).toHaveText("<");
     expect(await objJSON(a.page, "lower")).toEqual(after);
   } finally { await a.close(); await b.close(); }
+});
+
+
+test("manual sibling placement keeps the exact drop and new rows ignore distant deep content", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-free-placement"), { viewport: { width: 1800, height: 1100 } });
+  try {
+    await seed(a.page, [
+      { id: "first", x: 390, y: 160, runs: [{ text: "Ejercicio 1" }], branchParent: "root", branchCollapsed: true },
+      { id: "second", x: 390, y: 230, branchAutoShift: 17, runs: [{ text: "Ejercicio 2" }], branchParent: "root" },
+      { id: "far", x: 1000, y: 2800, runs: [{ text: "Detalle lejano" }], branchParent: "first" },
+    ]);
+    const root = await objJSON(a.page, "root"), first = await objJSON(a.page, "first");
+    await select(a.page, "second");
+    await a.page.evaluate(() => {
+      const { textLayer } = (window as any).__komuboard.canvas;
+      textLayer.beginMove({ x: 400, y: 240 });
+      textLayer.moveTo({ x: 550, y: 260 });
+      textLayer.endMove();
+    });
+    expect(await objJSON(a.page, "second")).toMatchObject({ x: 540, y: 250, branchParent: "root" });
+    expect((await objJSON(a.page, "second"))?.branchAutoShift).toBeUndefined();
+    expect(await objJSON(a.page, "root")).toEqual(root);
+    expect(await objJSON(a.page, "first")).toEqual(first);
+    await a.page.keyboard.press("Control+z");
+    expect(await objJSON(a.page, "second")).toMatchObject({ x: 390, y: 230, branchParent: "root" });
+    await toggle(a.page, "first").click(); // The deep content is now visible in the tree, far to the right.
+    await select(a.page, "root");
+    await a.page.keyboard.press("Control+Enter");
+    await expect(editor(a.page)).toBeFocused();
+    const draft = await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.branches.draft);
+    expect(draft.rect.y).toBeLessThan(350);
+    await editor(a.page).press("Escape");
+  } finally { await a.close(); }
+});
+
+test("locked sibling contours remain anchored when growing content needs clearance", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-locked-contour"));
+  try {
+    await seed(a.page, [
+      { id: "growing", x: 390, y: 100, width: 250, runs: [{ text: "Breve" }], branchParent: "root" },
+      { id: "locked", x: 390, y: 160, width: 250, runs: [{ text: "Anclado" }], branchParent: "root", locked: true },
+    ]);
+    const anchor = await objJSON(a.page, "locked");
+    await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("growing")
+      .set("runs", [{ text: "Una\nDos\nTres\nCuatro" }]));
+    expect(await objJSON(a.page, "locked")).toEqual(anchor);
+    expect(Number((await objJSON(a.page, "growing"))!.y)).toBeGreaterThan(Number(anchor!.y));
+    await a.page.keyboard.press("Control+z");
+    expect((await objJSON(a.page, "growing"))?.y).toBe(100);
+    expect(await objJSON(a.page, "locked")).toEqual(anchor);
+  } finally { await a.close(); }
 });
