@@ -70,6 +70,27 @@ test('T arms text placement; Escape commits text and exits the tool before a lat
   await expect.poll(() => page.evaluate(() => window.closes)).toBe(1)
 })
 
+test('the highlight button marks text selected before activating the tool', async t => {
+  const { page, frame, pdf } = await setup(t)
+  const text = frame.locator('.textLayer span').filter({ hasText: 'PAGE 1' }).first()
+  const box = await text.boundingBox()
+  await page.mouse.move(box.x + 1, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 12 })
+  await page.mouse.up()
+  const selected = await pdf.evaluate(() => document.getSelection().toString())
+  assert.ok(selected.includes('PAGE'))
+  await expect.poll(() => mode(pdf)).toBe(0)
+  await frame.locator('#editorHighlightButton').click()
+  await expect(frame.locator('.highlightEditor')).toHaveCount(1)
+  await expect.poll(() => pdf.evaluate(() => window.PDFViewerApplication.pdfDocument.annotationStorage.size)).toBe(1)
+  await expect(frame.locator('#editorHighlightParamsToolbar')).toBeHidden()
+  await page.keyboard.press('Escape')
+  await frame.locator('#editorHighlightButton').click()
+  await expect.poll(() => mode(pdf)).toBe(9)
+  await expect(frame.locator('.highlightEditor')).toHaveCount(1)
+})
+
 test('Escape leaves the highlight tool selected by its button without closing the PDF', async t => {
   const { page, frame, pdf } = await setup(t)
   await frame.locator('#editorHighlightButton').click()

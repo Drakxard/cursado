@@ -661,11 +661,25 @@
 
   function bindEditorToolBehavior() {
     for (const { button, panel } of getEditorToolBindings()) {
+      let highlightRange = null;
       button.classList.add("pdfjs-custom-editor-tool-button");
       button.title = `${button.title || button.textContent?.trim() || "Herramienta"}. Mantener presionado para configurar`;
 
       button.addEventListener("pointerdown", (event) => {
         if (event.button !== 0 || button.disabled) return;
+        highlightRange = null;
+        if (button.id === "editorHighlightButton") {
+          const selection = document.getSelection();
+          if (selection?.rangeCount && !selection.isCollapsed) {
+            const range = selection.getRangeAt(0);
+            const inTextLayer = node => (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest("#viewer .textLayer");
+            if (inTextLayer(range.startContainer) && inTextLayer(range.endContainer)) {
+              highlightRange = range.cloneRange();
+              // Keep the PDF selection while the toolbar receives the click.
+              event.preventDefault();
+            }
+          }
+        }
         clearEditorToolLongPress();
         state.editorToolLongPressButton = button;
         state.editorToolLongPressTimer = window.setTimeout(() => {
@@ -687,10 +701,19 @@
       button.addEventListener("contextmenu", (event) => event.preventDefault());
       button.addEventListener("click", (event) => {
         if (state.suppressEditorToolClickButton === button) {
+          highlightRange = null;
           state.suppressEditorToolClickButton = null;
           event.preventDefault();
           event.stopImmediatePropagation();
           return;
+        }
+        if (highlightRange && state.editorUiManager?.highlightSelection &&
+          highlightRange.startContainer.isConnected && highlightRange.endContainer.isConnected) {
+          const selection = document.getSelection();
+          selection.removeAllRanges(); selection.addRange(highlightRange);
+          highlightRange = null;
+          event.preventDefault(); event.stopImmediatePropagation();
+          state.editorUiManager.highlightSelection("main_toolbar");
         }
         window.setTimeout(() => closeEditorConfigPanels(), 0);
       }, true);
@@ -5052,6 +5075,9 @@
       state.inscreenCurrentPage = nextPage;
       closeInscreenActionToast();
       saveInscreenReadingPosition(nextPage);
+    });
+    eventBus.on("annotationeditoruimanager", ({ uiManager } = {}) => {
+      state.editorUiManager = uiManager;
     });
     eventBus.on("annotationeditorstateschanged", ({ source } = {}) => {
       if (typeof source?.unselectAll === "function") state.editorUiManager = source;
