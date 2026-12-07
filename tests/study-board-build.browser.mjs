@@ -33,6 +33,12 @@ test('the split production board loads and edits text without module initializat
     await editor.fill('Texto de compilación')
     await editor.press('Control+Enter')
     await expect(page.locator('.komu-text[data-id]')).toContainText('Texto de compilación')
+    await page.keyboard.press('Control+f')
+    const search = page.getByRole('searchbox', { name: 'Buscar en la pizarra' })
+    await expect(search).toBeFocused(); await search.fill('compilacion')
+    await expect(page.locator('.board-find-count')).toHaveText('1 de 1')
+    await expect(page.locator('.board-find-veil')).toBeVisible()
+    await search.press('Escape'); await expect(search).toBeHidden()
     assert.deepEqual(errors, [])
   } finally {
     await browser.close()

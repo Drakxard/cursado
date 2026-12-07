@@ -223,9 +223,9 @@ export class TextBar {
     el.innerHTML =
       // Leading controls: shape-select + border are shape-only; fill is shown for shapes AND sticky
       // notes (`.ctb-fill-only`), so a note's colour is reachable from the box itself.
-      `<button class="ctb-btn ctb-shape-only ctb-shape-kind" data-act="shape-kind" data-i18n-tip="text.shape"><span class="ctb-shape-ico">${shapeGlyph("rectangle")}</span><span class="ctb-caret">▾</span></button>` +
-      `<button class="ctb-btn ctb-fill-only ctb-fill" data-act="fill" data-i18n-tip="text.fillColor"><span class="ctb-fill-dot" data-fill></span><span class="ctb-caret">▾</span></button>` +
-      `<button class="ctb-btn ctb-shape-only ctb-border" data-act="border" data-i18n-tip="text.border"><span class="ctb-border-ico">${lineWeightIcon("ctb-ico")}</span><span class="ctb-caret">▾</span></button>` +
+      `<button class="ctb-btn ctb-shape-only ctb-shape-kind" data-act="shape-kind" data-i18n-aria="text.shape" data-i18n-tip="text.shape"><span class="ctb-shape-ico">${shapeGlyph("rectangle")}</span><span class="ctb-caret">▾</span></button>` +
+      `<button class="ctb-btn ctb-fill-only ctb-fill" data-act="fill" data-i18n-aria="text.fillColor" data-i18n-tip="text.fillColor"><span class="ctb-fill-dot" data-fill></span><span class="ctb-caret">▾</span></button>` +
+      `<button class="ctb-btn ctb-shape-only ctb-border" data-act="border" data-i18n-aria="text.border" data-i18n-tip="text.border"><span class="ctb-border-ico">${lineWeightIcon("ctb-ico")}</span><span class="ctb-caret">▾</span></button>` +
       `<span class="ctb-sep ctb-fill-only"></span>` +
       `<button class="ctb-text" data-act="font" data-i18n-tip="text.font"><span class="ctb-font-label" data-i18n="text.font.sans">Sans</span><span class="ctb-caret">▾</span></button>` +
       `<button class="ctb-text" data-act="size" data-i18n-tip="text.fontSize"><span class="ctb-size-label" data-i18n="text.size.medium">Medium</span><span class="ctb-caret">▾</span></button>` +
@@ -247,9 +247,9 @@ export class TextBar {
       `<span class="ctb-sep"></span>` +
       `<button class="ctb-btn ctb-color" data-act="color" data-i18n-tip="text.textColor"><span class="ctb-a">A</span><span class="ctb-underbar" data-swatch></span></button>` +
       `<button class="ctb-btn ctb-hl" data-act="highlight" data-i18n-aria="text.highlight" data-i18n-tip="text.highlight"><span class="ctb-hl-box" data-hlswatch></span></button>` +
-      // Shape-only trailing control: text alignment (matters for shapes' centred labels).
+      // Alignment is available for plain text, notes and shape labels.
       `<span class="ctb-sep ctb-shape-only"></span>` +
-      `<button class="ctb-btn ctb-shape-only ctb-align" data-act="align" data-i18n-tip="text.alignment"><span class="ctb-align-ico">${ico(ALIGN_SVG.center)}</span><span class="ctb-caret">▾</span></button>`;
+      `<button class="ctb-btn ctb-align" data-act="align" data-i18n-aria="text.alignment" data-i18n-tip="text.alignment"><span class="ctb-align-ico">${ico(ALIGN_SVG.left)}</span><span class="ctb-caret">▾</span></button>`;
     document.body.appendChild(el);
     applyTranslations(el);
     this.root = el;
@@ -537,7 +537,7 @@ export class TextBar {
       return;
     }
     this.closePop();
-    const cur = this.state?.align ?? "center";
+    const cur = this.state?.align ?? "left";
     const pop = document.createElement("div");
     pop.className = "ctb-pop ctb-align-pop";
     pop.dataset.for = "align";
@@ -546,7 +546,7 @@ export class TextBar {
     pop.innerHTML = aligns
       .map(
         (a) =>
-          `<button class="ctb-align-opt${a === cur ? " on" : ""}" type="button" data-align="${a}" data-tip="${t(`text.align.${a}`)}">${ico(ALIGN_SVG[a])}</button>`,
+          `<button class="ctb-align-opt${a === cur ? " on" : ""}" type="button" data-align="${a}" aria-label="${t(`text.align.${a}`)}" data-tip="${t(`text.align.${a}`)}">${ico(ALIGN_SVG[a])}</button>`,
       )
       .join("");
     pop.addEventListener("click", (e) => {
@@ -875,8 +875,10 @@ export class TextBar {
 
   // ---- lifecycle (driven by TextLayer) ----
   show(editor: HTMLElement, state: TextBarState): void {
+    if (this.selectionMode) this.closePop();
     this.editor = editor;
     this.selectionMode = false;
+    this.root.classList.remove("compact-mode");
     this.root.style.display = "";
     this.reflect(state);
   }
@@ -884,6 +886,7 @@ export class TextBar {
   showForSelection(state: TextBarState): void {
     this.editor = null;
     this.selectionMode = true;
+    this.root.classList.add("compact-mode");
     this.root.style.display = "";
     this.reflect(state);
   }
@@ -895,14 +898,18 @@ export class TextBar {
     this.root.style.display = "none";
   }
   /** Place the bar above the editor (flipping below if it'd run off the top of the viewport). */
-  positionOver(rect: DOMRect, scale = 1): void {
-    this.root.style.transformOrigin = "0 0";
-    this.root.style.transform = `scale(${scale})`;
-    const barH = (this.root.offsetHeight || 44) * scale;
-    const barW = (this.root.offsetWidth || 360) * scale;
-    const gap = 8 * scale;
+  positionOver(rect: DOMRect): void {
+    // Controls are screen UI: zoom changes the object, never the click targets.
+    this.root.style.transform = "none";
+    this.root.style.width = "max-content";
+    this.root.style.maxWidth = "calc(100vw - 16px)";
+    this.root.style.flexWrap = "wrap";
+    const barH = this.root.offsetHeight || 44;
+    const barW = this.root.offsetWidth || 360;
+    const gap = 8;
     let top = rect.top - barH - gap;
     if (top < 8) top = rect.bottom + gap; // flip below if it'd run off the top
+    if (top + barH > window.innerHeight - 8) top = 8;
     // centre the bar over the box, clamped to the viewport
     const centred = rect.left + rect.width / 2 - barW / 2;
     const left = Math.max(8, Math.min(centred, window.innerWidth - barW - 8));
@@ -936,6 +943,8 @@ export class TextBar {
     const isSticky = !isShape && s.sticky === true;
     this.root.classList.toggle("shape-mode", isShape);
     this.root.classList.toggle("sticky-mode", isSticky);
+    const alignIcon = this.root.querySelector<HTMLElement>(".ctb-align-ico");
+    if (alignIcon) alignIcon.innerHTML = ico(ALIGN_SVG[s.align ?? "left"]);
     // Sticky paper colour and text highlight are adjacent controls with similar pastel palettes.
     // Name the former explicitly whenever this is a note so their hover/focus labels stay distinct.
     const fillBtn = this.root.querySelector<HTMLElement>(".ctb-fill");

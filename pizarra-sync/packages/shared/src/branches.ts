@@ -10,10 +10,24 @@ export class BranchIndex {
   readonly hidden = new Set<string>();
   readonly enabled = new Set<string>();
   readonly collapsed = new Set<string>();
+  /** Image groups occupy one tree row while retaining their original image objects. */
+  readonly groupRoots = new Map<string, string>();
+  readonly groupMembers = new Map<string, string[]>();
   private readonly modes = new Map<string, BranchMode>();
 
   constructor(doc: Y.Doc, folded: Iterable<string> = [], expanded: Iterable<string> = []) {
     const objects = objectsMap(doc);
+    const groups = new Map<string, string[]>();
+    for (const [id, map] of objects) {
+      const group = map.get("groupId");
+      if (typeof group === "string" && group) groups.set(group, [...(groups.get(group) ?? []), id]);
+    }
+    for (const members of groups.values()) {
+      if (members.length < 2 || members.some(id => objects.get(id)?.get("type") !== "image")) continue;
+      members.sort();
+      this.groupMembers.set(members[0]!, members);
+      for (const id of members) this.groupRoots.set(id, members[0]!);
+    }
     for (const [id, map] of objects) {
       if (map.get("type") === "connector") continue;
       if (map.get("branchEnabled") === true) this.enabled.add(id);
@@ -31,6 +45,15 @@ export class BranchIndex {
     }
     for (const id of folded) this.collapsed.add(id);
     for (const id of expanded) this.collapsed.delete(id);
+    for (const [root, members] of this.groupMembers) {
+      const parent = members.map(id => this.parents.get(id)).find(id => id && !members.includes(id));
+      if (parent) this.parents.set(root, this.groupRoots.get(parent) ?? parent);
+      else this.parents.delete(root);
+      for (const id of members) if (id !== root) this.parents.set(id, root);
+    }
+    for (const [id, parent] of this.parents) {
+      if (!this.groupRoots.has(id)) this.parents.set(id, this.groupRoots.get(parent) ?? parent);
+    }
     // Concurrent reparenting can produce a cycle. Every peer breaks the same edge,
     // without writing repair transactions into the collaborative document.
     const done = new Set<string>();
@@ -51,18 +74,21 @@ export class BranchIndex {
       for (const node of path) done.add(node);
     }
     for (const [id, parent] of this.parents) {
+      if (this.groupRoots.get(id) === parent) continue;
       const children = this.children.get(parent) ?? [];
       children.push(id);
       this.children.set(parent, children);
       this.enabled.add(parent);
       this.enabled.add(id);
     }
+    for (const [id, root] of this.groupRoots) if (id !== root) this.enabled.delete(id);
     const stack: [string, boolean][] = [...objects.keys()]
       .filter((id) => !this.parents.has(id))
       .map((id) => [id, false]);
     while (stack.length) {
       const [id, hidden] = stack.pop()!;
       if (hidden) this.hidden.add(id);
+      for (const member of this.groupMembers.get(id) ?? []) if (member !== id) stack.push([member, hidden]);
       for (const child of this.children.get(id) ?? [])
         stack.push([child, hidden || this.collapsed.has(id)]);
     }
@@ -84,12 +110,12 @@ export class BranchIndex {
 
   descendants(id: string): Set<string> {
     const result = new Set<string>(),
-      queue = [...(this.children.get(id) ?? [])];
+      queue = [...(this.children.get(id) ?? []), ...(this.groupMembers.get(id) ?? []).filter(member => member !== id)];
     while (queue.length) {
       const child = queue.pop()!;
       if (child === id || result.has(child)) continue;
       result.add(child);
-      queue.push(...(this.children.get(child) ?? []));
+      queue.push(...(this.children.get(child) ?? []), ...(this.groupMembers.get(child) ?? []).filter(id => id !== child));
     }
     return result;
   }
@@ -106,14 +132,18 @@ export class BranchIndex {
 }
 
 export function setBranchParent(doc: Y.Doc, id: string, parent?: string): boolean {
-  const objects = objectsMap(doc),
-    node = objects.get(id);
+  const objects = objectsMap(doc), index = new BranchIndex(doc);
+  id = index.groupRoots.get(id) ?? id;
+  if (parent) parent = index.groupRoots.get(parent) ?? parent;
+  const node = objects.get(id), members = index.groupMembers.get(id) ?? [id];
+  if (members.some(member => objects.get(member)?.get("locked") === true)) return false;
   if (!node || node.get("locked") === true || node.get("type") === "connector") return false;
   if (parent) {
     const target = objects.get(parent);
     if (
       !target ||
       target.get("locked") === true ||
+      (index.groupMembers.get(parent) ?? []).some(member => objects.get(member)?.get("locked") === true) ||
       target.get("type") === "connector" ||
       parent === id ||
       new BranchIndex(doc).descendants(id).has(parent)
@@ -121,6 +151,7 @@ export function setBranchParent(doc: Y.Doc, id: string, parent?: string): boolea
       return false;
   }
   doc.transact(() => {
+    for (const member of members) if (member !== id) objects.get(member)?.delete("branchParent");
     if (parent) {
       node.set("branchParent", parent);
       node.set("branchEnabled", true);

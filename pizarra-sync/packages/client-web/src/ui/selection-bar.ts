@@ -16,6 +16,7 @@ export interface SelectionBarOpts {
   onSendBack: () => void;
   onGroup: () => void;
   onUngroup: () => void;
+  onCenter: (axis: "x" | "y") => void;
   onLock: () => void;
   onDelete: () => void;
 }
@@ -70,6 +71,15 @@ export function createSelectionBar(opts: SelectionBarOpts): SelectionBar {
   const backBtn = make("back", "common.sendToBack", sendBackIcon("sa-ico"), opts.onSendBack);
   const groupBtn = make("group", "common.group", icon("group", "sa-ico"), opts.onGroup);
   const ungroupBtn = make("ungroup", "common.ungroup", icon("ungroup", "sa-ico"), opts.onUngroup);
+  const centerButtons = (["x", "y"] as const).map(axis => {
+    const button = document.createElement("button");
+    button.type = "button"; button.className = "sa-btn"; button.dataset.act = `center-${axis}`;
+    button.title = axis === "x" ? "Centrar horizontalmente" : "Centrar verticalmente";
+    button.setAttribute("aria-label", button.title);
+    button.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" style="${axis === "y" ? "transform:rotate(90deg)" : ""}"><path d="M12 2v20" stroke-dasharray="2 2"/><rect x="4" y="5" width="16" height="5" rx="1"/><rect x="7" y="14" width="10" height="5" rx="1"/></svg>`;
+    button.addEventListener("click", () => opts.onCenter(axis));
+    return button;
+  });
   const lockBtn = make("lock", "common.lock", icon("lock", "sa-ico"), opts.onLock);
   const deleteBtn = make("delete", "common.delete", icon("trash", "sa-ico"), opts.onDelete);
   deleteBtn.classList.add("sa-danger");
@@ -81,6 +91,7 @@ export function createSelectionBar(opts: SelectionBarOpts): SelectionBar {
     backBtn,
     groupBtn,
     ungroupBtn,
+    ...centerButtons,
     lockBtn,
     deleteBtn,
   );
@@ -93,6 +104,8 @@ export function createSelectionBar(opts: SelectionBarOpts): SelectionBar {
     update(state: SelectionBarState): void {
       const wasHidden = bar.classList.contains("hidden");
       bar.classList.toggle("hidden", !state.visible);
+      bar.dataset.multi = String(state.canGroup || state.canUngroup);
+      for (const button of centerButtons) button.hidden = !(state.canGroup || state.canUngroup) || state.locked;
       if (state.visible && wasHidden) bar.classList.remove("collapsed"); // a fresh selection re-expands
       const lockKey = state.locked ? "common.unlock" : "common.lock";
       lockBtn.innerHTML = icon(state.locked ? "unlock" : "lock", "sa-ico");

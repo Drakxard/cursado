@@ -314,6 +314,7 @@ export class BoardCanvas {
   private currentShapeCustom: CustomShape | null = null;
   /** True while setTool is baking an open editor → suppresses the commit's auto-revert-to-select. */
   private suppressAutoSelect = false;
+  private preserveTypingEdit = false;
   private widthPx = 8;
   private style: StrokeStyle = "solid";
   private opacity = 1; // fixed default — the pen panel has no opacity control yet
@@ -490,6 +491,14 @@ export class BoardCanvas {
         if (this.tool === "text" || this.tool === "sticky" || (this.tool === "shapes" && cancelTool))
           this.opts.requestTool?.("select");
       },
+      onTextInput: () => {
+        if (!this.opts.study || this.tool !== "shapes") return;
+        this.preserveTypingEdit = true;
+        try {
+          if (this.opts.requestTool) this.opts.requestTool("select");
+          else this.setTool("select");
+        } finally { this.preserveTypingEdit = false; }
+      },
       onShapesMoved: () => {
         // The bound connector <svg>s re-route live in the text layer (rerouteBoundConnectors); the
         // canvas only keeps the selected connector's endpoint handles glued to the new geometry.
@@ -553,10 +562,9 @@ export class BoardCanvas {
       this.clearSelection();
       this.cancelMarquee();
     }
-    // Leaving a text-editing tool (text/sticky/shapes) bakes any open editor into the doc. The bake
-    // must NOT trigger the commit's auto-revert-to-select (the user is explicitly choosing a tool).
-    const editingTool = (t: ToolId): boolean => t === "text" || t === "sticky" || t === "shapes";
-    if (editingTool(this.tool) && tool !== this.tool) {
+    // Explicit tool changes save the editor, including shapes now typed in Select mode.
+    // The automatic typing handoff preserves its live editor and caret.
+    if (tool !== this.tool && this.textLayer.isEditing() && !this.preserveTypingEdit) {
       this.suppressAutoSelect = true;
       this.textLayer.commit();
       this.suppressAutoSelect = false;
@@ -1306,7 +1314,7 @@ export class BoardCanvas {
       const bounds = this.shapePlacementBounds();
       this.shapePlacement = null;
       this.textLayer.hideStickyGhost();
-      if (this.tool !== "shapes" || this.currentConnector || !bounds) return;
+      if (this.tool !== "shapes" || this.currentConnector || (placement.moved && !bounds)) return;
       this.textLayer.shapeAt(
         placement.start,
         this.currentShape,
@@ -1925,6 +1933,10 @@ export class BoardCanvas {
   private bindSelection(): void {
     this.stage.on("pointerdown", (e) => {
       if (this.tool !== "select") return;
+      // Keep the active selection gesture on the canvas while crossing toolbars.
+      const pointer = e.evt as PointerEvent;
+      if (pointer.button === 0 && pointer.target instanceof Element)
+        pointer.target.setPointerCapture(pointer.pointerId);
       this.hidePeerTip(); // a press starts an interaction → drop the hover tooltip
       this.cancelMarquee(); // drop any marquee orphaned by a missed pointerup before starting fresh
       const shift = (e.evt as PointerEvent).shiftKey;
@@ -2055,12 +2067,21 @@ export class BoardCanvas {
     }
   }
   createBranchChildSelection(): void {
-    const ids = [...new Set(this.selectionIds())];
+    const roots = this.textLayer.branches.index.groupRoots;
+    const ids = [...new Set(this.selectionIds().map(id => roots.get(id) ?? id))];
     if (ids.length === 1) this.textLayer.createBranchChild(ids[0]!);
   }
 
   studyBranchContext() {
-    return { selected: this.textLayer.studyContextIds(), index: this.textLayer.branches.index };
+    const index = this.textLayer.branches.index;
+    return { selected: [...new Set(this.textLayer.studyContextIds().map(id => index.groupRoots.get(id) ?? id))], index };
+  }
+  revealSearchResult(id?: string): void {
+    this.textLayer.revealSearchResult(id);
+    if (!id) return;
+    const root = this.textLayer.branches.index.groupRoots.get(id) ?? id;
+    const bounds = this.textLayer.branchBounds(root, true);
+    if (bounds) this.viewport.zoomToFitBox(bounds, this.viewport.scale());
   }
 
   repairBranchOverlaps(): void {
@@ -2069,7 +2090,8 @@ export class BoardCanvas {
 
   /** Plain Enter/Tab apply only to a single editable node in an existing tree. */
   createBranchNodeSelection(kind: "sibling" | "child"): boolean {
-    const ids = [...new Set(this.selectionIds())];
+    const roots = this.textLayer.branches.index.groupRoots;
+    const ids = [...new Set(this.selectionIds().map(id => roots.get(id) ?? id))];
     if (ids.length !== 1) return false;
     const id = ids[0]!, index = this.textLayer.branches.index;
     const parent = index.parents.get(id), map = this.objects.get(id);
@@ -2083,7 +2105,8 @@ export class BoardCanvas {
 
   /** Navigate the hierarchy in visual row order; ordinary objects use spatial neighbours. */
   navigateSelection(key: string): void {
-    const ids = [...new Set(this.selectionIds())];
+    const groupRoots = this.textLayer.branches.index.groupRoots;
+    const ids = [...new Set(this.selectionIds().map(id => groupRoots.get(id) ?? id))];
     if (ids.length !== 1) return;
     const id = ids[0]!, branches = this.textLayer.branches, index = branches.index;
     const parent = index.parents.get(id);
@@ -2123,7 +2146,8 @@ export class BoardCanvas {
       }
     }
     if (next) {
-      // Reveal one level at a time and fold the path as we leave it.
+      // Only returning to a parent compacts a path; forward/sibling navigation
+      // preserves the subbranches the user has opened.
       this.opts.doc.transact(() => {
         const fold = (node: string): void => {
           for (const child of [node, ...index.descendants(node)]) {
@@ -2135,10 +2159,9 @@ export class BoardCanvas {
         if (parent || index.enabled.has(id)) {
           if (key === "ArrowLeft") fold(next);
           else if (key === "ArrowRight") {
-            for (const child of index.children.get(id) ?? []) fold(child);
             if (this.objects.get(id)?.get("locked") !== true)
               this.objects.get(id)?.set("branchCollapsed", false);
-          } else { fold(id); fold(next); }
+          }
         }
       });
       this.selectById(next);
@@ -2190,10 +2213,39 @@ export class BoardCanvas {
     groupObjects(this.opts.doc, ids);
     this.reattachTransformer();
   }
+  /** Align the selected objects around their shared centre without flattening images. */
+  centerSelection(axis: "x" | "y"): void {
+    const ids = this.selectionIds();
+    if (ids.length < 2 || ids.some(id => this.objects.get(id)?.get("locked") === true)) return;
+    const rows = ids.map(id => ({ id, rect: this.textLayer.worldRectOf(id, true) }));
+    if (rows.some(row => !row.rect)) return;
+    const start = Math.min(...rows.map(row => row.rect![axis]));
+    const size = axis === "x" ? "width" : "height";
+    const end = Math.max(...rows.map(row => row.rect![axis] + row.rect![size]));
+    this.opts.doc.transact(() => {
+      for (const { id, rect } of rows) {
+        const delta = (start + end) / 2 - rect![axis] - rect![size] / 2;
+        translateObjects(this.opts.doc, [id], axis === "x" ? delta : 0, axis === "y" ? delta : 0);
+      }
+    });
+    this.reattachTransformer();
+  }
   /** Ungroup the selection (⇧⌘G). */
   ungroupSelection(): void {
     const ids = this.selectionIds();
-    if (ids.length) ungroupObjects(this.opts.doc, ids);
+    const index = this.textLayer.branches.index;
+    this.opts.doc.transact(() => {
+      const parents = ids.map(id => {
+        const root = index.groupRoots.get(id);
+        return { id, parent: root ? index.parents.get(root) : undefined, grouped: !!root };
+      });
+      if (ids.length) ungroupObjects(this.opts.doc, ids);
+      for (const { id, parent, grouped } of parents) if (grouped) {
+        const map = this.objects.get(id);
+        if (parent) { map?.set("branchParent", parent); map?.set("branchEnabled", true); }
+        else map?.delete("branchParent");
+      }
+    });
     this.reattachTransformer();
   }
   /** Lock / unlock the selection (the selection is KEPT, so the chrome just re-renders: a locked box

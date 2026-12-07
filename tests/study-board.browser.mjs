@@ -109,6 +109,276 @@ async function send(page, type, data = {}) {
   }, { type, data })
 }
 
+test('study controls group and center images, attach the group to a tree and keep dragging across the dock', { timeout: 90000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await fixture(context)
+  await context.route('**/img/group-controls.png', route => route.fulfill({ contentType:'image/png', body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==','base64') }))
+  const page = await context.newPage(); await page.goto(origin + '/study-fixture?board=target'); await loaded(page)
+  if (await page.getByRole('button', { name: 'Aceptar', exact: true }).isVisible()) await page.getByRole('button', { name: 'Aceptar', exact: true }).click()
+  const frame = engine(page)
+  await frame.evaluate(() => {
+    const { doc, canvas } = window.__komuboard, objects = doc.getMap('objects'), MapType = objects.constructor
+    doc.transact(() => {
+      for (const [id, x, y, width] of [['image-a',400,350,100],['image-b',460,500,160]]) {
+        const map = new MapType()
+        for (const [key, value] of Object.entries({ id, type:'image', x, y, width, height:80, authorId:'test', src:'group-controls.png' })) map.set(key, value)
+        objects.set(id, map); doc.getArray('order').push([id])
+      }
+    })
+    canvas.selectById('image-a'); canvas.textLayer.selectText('image-b',true)
+  })
+  const actions = frame.locator('.selection-actions')
+  await actions.locator('[data-act=group]').click()
+  const snapshot = () => frame.evaluate(() => ['image-a','image-b'].map(id => window.__komuboard.doc.getMap('objects').get(id).toJSON()))
+  let rows = await snapshot(); assert.ok(rows[0].groupId); assert.equal(rows[0].groupId, rows[1].groupId)
+  await actions.getByRole('button', { name: 'Centrar horizontalmente', exact: true }).click()
+  rows = await snapshot(); assert.equal(rows[0].x+rows[0].width/2,rows[1].x+rows[1].width/2)
+  // A group has one attachment, and its bounds cover both original images.
+  await frame.evaluate(() => {
+    const { doc, canvas } = window.__komuboard, objects = doc.getMap('objects'), MapType = objects.constructor
+    const root = new MapType()
+    for (const [key,value] of Object.entries({ id:'root',type:'text',x:100,y:350,runs:[{text:'Árbol'}],fontSize:24,fontFamily:'Arial',align:'left',authorId:'test',branchEnabled:true })) root.set(key,value)
+    objects.set('root',root); doc.getArray('order').push(['root'])
+  })
+  const originalImage = await frame.locator('.komu-image[data-id=image-a]').boundingBox()
+  const arrow = await frame.locator('[data-branch-toggle=root]').boundingBox()
+  rows = await snapshot()
+  const grabX = 30 + rows[0].x - Math.min(...rows.map(row => row.x))
+  await page.mouse.move(originalImage.x+30,originalImage.y+30); await page.mouse.down()
+  await page.mouse.move(arrow.x+arrow.width/2+grabX,arrow.y+arrow.height/2+30,{steps:12}); await page.mouse.up()
+  await expect.poll(() => frame.evaluate(() => window.__komuboard.doc.getMap('objects').get('image-a').get('branchParent'))).toBe('root')
+  await expect(frame.locator('[data-branch-edge=root]')).toBeVisible()
+  assert.deepEqual(await frame.evaluate(() => window.__komuboard.canvas.textLayer.branches.index.children.get('root')),['image-a'])
+  await frame.locator('[data-branch-toggle=root]').click()
+  await expect(frame.locator('.komu-image[data-id=image-a]')).toHaveCount(0)
+  await expect(frame.locator('.komu-image[data-id=image-b]')).toHaveCount(0)
+  await frame.locator('[data-branch-toggle=root]').click()
+  await frame.evaluate(() => window.__komuboard.canvas.selectById('image-a'))
+  const source = await frame.locator('.komu-image[data-id=image-a]').boundingBox(), dock = await frame.locator('komu-tool-dock').boundingBox()
+  const start = { x:source.x+30, y:source.y+30 }, end = { x:dock.x+dock.width/2, y:dock.y+dock.height/2 }
+  rows = await snapshot()
+  await page.mouse.move(start.x,start.y); await page.mouse.down(); await page.mouse.move(end.x,end.y,{steps:12})
+  // Moving along the toolbar still updates the captured canvas gesture.
+  await page.mouse.move(end.x+45,end.y,{steps:6}); await page.mouse.up()
+  const moved = await snapshot()
+  assert.ok(Math.abs(moved[0].x-rows[0].x-(end.x+45-start.x))<1)
+  assert.equal(moved[1].x-moved[0].x,rows[1].x-rows[0].x)
+  await actions.locator('[data-act=ungroup]').click()
+  assert.ok((await snapshot()).every(row => !row.groupId))
+})
+
+test('board find includes collapsed trees, highlights occurrences and leaves saved folding and undo unchanged', { timeout: 90000 }, async t => {
+  const browser=await chromium.launch({channel:process.env.CI?undefined:'chrome'});t.after(()=>browser.close())
+  const context=await browser.newContext({viewport:{width:1440,height:1000}});await fixture(context)
+  const page=await context.newPage();await page.goto(origin+'/study-fixture?board=find-folded');await loaded(page)
+  const frame=engine(page)
+  await frame.evaluate(()=>{
+    const {doc}=window.__komuboard,objects=doc.getMap('objects'),MapType=objects.constructor
+    doc.transact(()=>{for(const row of [
+      {id:'find-root',x:100,y:180,runs:[{text:'Fuentes'}],branchCollapsed:true,locked:true},
+      {id:'find-branch',x:400,y:180,runs:[{text:'Capítulo'}],branchParent:'find-root',branchCollapsed:true},
+      {id:'find-hidden',x:2100,y:1400,runs:[{text:'Mes 2000 2001 2002\nAbril ',bold:true,color:'#16866b'},{text:'nube'},{text:' 14.052 20.429\nJulio nube 12.502 16.398\nDiciembre 15.379 28.167'}],branchParent:'find-branch'},
+      {id:'find-other',x:2350,y:1670,runs:[{text:'NÚBE'}]},
+      {id:'find-context',x:2000,y:1720,runs:[{text:'Otros elementos de la pizarra\nEjercicio 5\nUna comisión está designada para la región.'}]},
+    ]){const map=new MapType();for(const [key,value] of Object.entries({type:'text',fontSize:24,fontFamily:'Arial',align:'left',authorId:'test',branchEnabled:true,...row}))map.set(key,value);objects.set(row.id,map);doc.getArray('order').push([row.id])}})
+  })
+  const snapshot=()=>frame.evaluate(()=>({objects:window.__komuboard.doc.getMap('objects').toJSON(),undo:window.__komuboard.canvas.undoManager.undoStack.length}))
+  const before=await snapshot()
+  await expect(frame.locator('.komu-text[data-id=find-hidden]')).toHaveCount(0)
+  await frame.locator('body').press('Control+f')
+  const input=frame.getByRole('searchbox',{name:'Buscar en la pizarra'}),counter=frame.locator('.board-find-count')
+  await expect(input).toBeFocused();await input.fill('nube')
+  await expect(counter).toHaveText('1 de 3')
+  await expect(frame.locator('.komu-text[data-id=find-hidden]')).toBeVisible()
+  await expect(frame.locator('.board-find-veil')).toBeVisible()
+  await expect(frame.locator('.board-find-veil path')).toHaveAttribute('fill-opacity','.62')
+  assert.equal(await frame.locator('.board-find-veil').evaluate(el=>getComputedStyle(el).pointerEvents),'none')
+  await expect.poll(()=>frame.evaluate(()=>[...CSS.highlights.get('board-find-current')||[]].map(range=>range.toString()))).toEqual(['nube'])
+  await mkdir('test-results/board-find',{recursive:true});await page.screenshot({path:'test-results/board-find/white-focus.png'})
+  await input.press('Enter');await expect(counter).toHaveText('2 de 3')
+  await expect.poll(()=>frame.evaluate(()=>[...CSS.highlights.get('board-find-current')||[]][0]?.startContainer.textContent)).toContain('Julio')
+  await input.press('Enter');await expect(counter).toHaveText('3 de 3')
+  await expect(frame.locator('.komu-text[data-id=find-hidden]')).toHaveCount(0)
+  await expect.poll(()=>frame.evaluate(()=>[...CSS.highlights.get('board-find-current')||[]].map(range=>range.toString()))).toEqual(['NÚBE'])
+  await input.press('Shift+Enter');await expect(counter).toHaveText('2 de 3')
+  await frame.getByRole('button',{name:'Opciones de búsqueda',exact:true}).click()
+  await frame.getByLabel('Distinguir tildes', {exact:true}).check();await expect(counter).toHaveText('1 de 2')
+  await frame.getByLabel('Palabras completas',{exact:true}).check();await input.fill('nub');await expect(counter).toHaveText('0 de 0')
+  await expect(frame.locator('.board-find-veil')).toBeHidden()
+  await input.fill('nube');await expect(counter).toHaveText('1 de 2')
+  await input.press('Escape');await expect(input).toBeHidden()
+  await expect(frame.locator('.komu-text[data-id=find-hidden]')).toHaveCount(0)
+  assert.deepEqual(await snapshot(),before)
+  assert.equal(await frame.evaluate(()=>CSS.highlights.has('board-find-current')||CSS.highlights.has('board-find-matches')),false)
+})
+
+test('board find searches live text and table values, updates after edits and accepts the parent shortcut', { timeout:90000 }, async t=>{
+  const browser=await chromium.launch({channel:process.env.CI?undefined:'chrome'});t.after(()=>browser.close())
+  const context=await browser.newContext({viewport:{width:1440,height:1000}});await fixture(context)
+  const page=await context.newPage();await page.goto(origin+'/study-fixture?board=find-live');await loaded(page)
+  const frame=engine(page)
+  await frame.evaluate(()=>window.__komuboard.canvas.textLayer.editOrCreate({x:400,y:250}))
+  const editor=frame.locator('.komu-text-editor[contenteditable=true]');await editor.fill('Texto nube')
+  const editingView=await frame.evaluate(()=>{
+    const {doc,canvas}=window.__komuboard,objects=doc.getMap('objects'),map=new objects.constructor()
+    for(const [key,value] of Object.entries({id:'find-remote',type:'text',x:4000,y:4000,runs:[{text:'remoto'}],fontSize:24,fontFamily:'Arial',align:'left',authorId:'test'}))map.set(key,value)
+    objects.set('find-remote',map);doc.getArray('order').push(['find-remote']);return canvas.captureStudyReviewView()
+  })
+  await editor.press('Control+f')
+  const input=frame.getByRole('searchbox',{name:'Buscar en la pizarra'}),counter=frame.locator('.board-find-count')
+  await expect(editor).toHaveCount(0);await input.fill('remoto');await expect(counter).toHaveText('1 de 1')
+  await input.press('Escape');await expect(editor).toBeFocused();await expect(editor).toHaveText('Texto nube')
+  assert.deepEqual(await frame.evaluate(()=>window.__komuboard.canvas.captureStudyReviewView()),editingView)
+  await editor.press('Escape')
+  await page.getByRole('switch',{name:'Modo noche',exact:true}).focus();await page.keyboard.press('Control+f')
+  await expect(input).toBeFocused();await input.fill('nube');await expect(counter).toHaveText('1 de 1')
+  await frame.evaluate(()=>{
+    const {doc}=window.__komuboard,objects=doc.getMap('objects'),row=[...objects.values()].find(map=>map.get('runs')?.some(run=>run.text==='Texto nube'))
+    row.set('runs',[{text:'nube nube'}])
+  })
+  await expect(counter).toHaveText('1 de 2')
+  await input.fill('desconocido');await expect(counter).toHaveText('0 de 0');await expect(frame.locator('.board-find-veil')).toBeHidden()
+  await input.press('Escape')
+  await frame.locator('.study-plus').click();await page.getByRole('button',{name:'Tabla',exact:true}).click()
+  await frame.getByRole('button',{name:'Editar tabla',exact:true}).click()
+  const formula=page.getByRole('textbox',{name:'Fórmula o valor de A1',exact:true});await formula.fill('=120+3');await formula.press('Enter')
+  await page.getByRole('button',{name:'Guardar tabla',exact:true}).click()
+  await frame.locator('body').press('Control+f');await input.fill('123');await expect(counter).toHaveText('1 de 1')
+  await expect.poll(()=>frame.evaluate(()=>[...CSS.highlights.get('board-find-current')||[]].map(range=>range.toString()))).toEqual(['123'])
+  await frame.getByRole('button',{name:'Cerrar búsqueda',exact:true}).click();await expect(input).toBeHidden()
+})
+
+test('board find releases its page state when switching pages inside the retained iframe', {timeout:90000}, async t=>{
+  const browser=await chromium.launch({channel:process.env.CI?undefined:'chrome'});t.after(()=>browser.close())
+  const context=await browser.newContext({viewport:{width:1440,height:1000}});await fixture(context)
+  const page=await context.newPage();await page.goto(origin+'/study-fixture?defer=1')
+  await page.waitForFunction(()=>typeof window.openPagesBoard==='function');await page.evaluate(()=>window.openPagesBoard());await loaded(page,'pages-regression')
+  const frame=engine(page)
+  await frame.evaluate(()=>{
+    const {doc}=window.__komuboard,objects=doc.getMap('objects'),map=new objects.constructor()
+    for(const [key,value] of Object.entries({id:'find-archived',type:'text',x:400,y:300,runs:[{text:'archivado'}],fontSize:24,fontFamily:'Arial',align:'left',authorId:'test'}))map.set(key,value)
+    objects.set('find-archived',map);doc.getArray('order').push(['find-archived']);window.oldFindDocument=doc
+  })
+  await frame.locator('body').press('Control+f');const input=frame.getByRole('searchbox',{name:'Buscar en la pizarra'})
+  await input.fill('archivado');await expect(frame.locator('.board-find-count')).toHaveText('1 de 1')
+  await page.getByRole('button',{name:'Páginas · Page 1',exact:true}).click();await page.getByRole('button',{name:'Crear página',exact:true}).click()
+  await expect.poll(()=>frame.evaluate(()=>window.oldFindDocument!==window.__komuboard.doc&&window.__komuboard.doc.getMap('study-migration').get('complete'))).toBe(true)
+  await expect(frame.locator('.board-find')).toHaveCount(1);await expect(input).toBeHidden()
+  assert.equal(await frame.evaluate(()=>CSS.highlights.has('board-find-current')),false)
+  await frame.locator('body').press('Control+f');await expect(input).toBeFocused();await input.fill('archivado')
+  await expect(frame.locator('.board-find-count')).toHaveText('0 de 0');await expect(frame.locator('.board-find-veil')).toBeHidden()
+})
+
+test('selected shapes expose only compact appearance controls and expand the toolbar for writing', { timeout: 90000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
+  const context = await browser.newContext({viewport:{width:1440,height:1000}}); await fixture(context)
+  const page = await context.newPage(); await page.goto(origin+'/study-fixture?board=compact-appearance'); await loaded(page)
+  const frame = engine(page)
+  await frame.evaluate(() => {
+    const {doc}=window.__komuboard, objects=doc.getMap('objects'), map=new objects.constructor()
+    for (const [key,value] of Object.entries({id:'appearance',type:'text',x:450,y:300,width:340,height:200,shape:'rectangle',bg:'#00aa55',borderColor:'#202020',borderStyle:'solid',runs:[{text:'Texto conservado\n2005 293 246'}],fontSize:24,fontFamily:'Arial',align:'left',authorId:'test'})) map.set(key,value)
+    objects.set('appearance',map);doc.getArray('order').push(['appearance'])
+  })
+  const shape=frame.locator('.komu-text[data-id=appearance]'), bar=frame.locator('.komu-text-bar')
+  const snapshot=()=>frame.evaluate(()=>window.__komuboard.doc.getMap('objects').get('appearance').toJSON())
+  const original=await snapshot(), box=await shape.boundingBox()
+  await page.mouse.click(box.x+20,box.y+20)
+  await expect(bar).toHaveClass(/compact-mode/)
+  await expect(bar.locator('button:visible')).toHaveCount(3)
+  await expect(frame.locator('.komu-text-editor')).toHaveCount(0)
+  await bar.locator('[data-act=fill]').click()
+  const swatch=frame.locator('.ctb-color-pop [data-color]:not([data-color=""])').last(), color=await swatch.getAttribute('data-color')
+  await swatch.click(); assert.equal((await snapshot()).bg.toLowerCase(),color.toLowerCase())
+  await bar.locator('[data-act=border]').click(); await frame.locator('.ctb-border-pop [data-style=dashed]').click()
+  assert.equal((await snapshot()).borderStyle,'dashed')
+  await bar.locator('[data-act=shape-kind]').click(); await frame.locator('.ctb-shape-pop [data-kind=ellipse]').click()
+  assert.equal((await snapshot()).shape,'ellipse'); assert.deepEqual((await snapshot()).runs,original.runs)
+  await expect(frame.locator('.komu-text-editor')).toHaveCount(0)
+  let width
+  for (const zoom of [.55,1,2]) {
+    await frame.evaluate(zoom=>window.__komuboard.canvas.restoreStudyView({x:0,y:0,zoom}),zoom)
+    const bounds=await bar.boundingBox(); assert.ok(bounds.width<200)
+    if(width)assert.ok(Math.abs(bounds.width-width)<1)
+    width=bounds.width
+  }
+  await frame.evaluate(()=>window.__komuboard.canvas.restoreStudyView({x:0,y:0,zoom:1}))
+  const current=await shape.boundingBox()
+  await page.mouse.dblclick(current.x+current.width/2,current.y+current.height/2)
+  await expect(bar).not.toHaveClass(/compact-mode/)
+  await expect(bar.locator('[data-act=font]')).toBeVisible()
+  await expect(bar.locator('[data-act=size]')).toBeVisible()
+  const editor=frame.locator('.komu-text-editor [contenteditable=true]'); await expect(editor).toBeFocused()
+  await editor.fill('Texto editado normalmente'); await editor.press('Control+Enter')
+  assert.equal((await snapshot()).runs.map(run=>run.text).join(''),'Texto editado normalmente')
+  assert.equal((await snapshot()).shape,'ellipse')
+})
+
+test('study shape typing leaves the palette, keeps toolbar controls readable across zoom and resizes directly from editing', { timeout: 90000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
+  const context = await browser.newContext({ viewport:{width:1440,height:1000} }); await fixture(context)
+  const page = await context.newPage(); await page.goto(origin+'/study-fixture?board=shape-typing'); await loaded(page)
+  const frame = engine(page), dock = frame.locator('komu-tool-dock')
+  await frame.evaluate(() => window.__komuboard.canvas.restoreStudyView({x:0,y:0,zoom:.55}))
+  await dock.locator('[data-tool=shapes]').click()
+  await page.mouse.move(650,300); await page.mouse.down(); await page.mouse.move(900,600,{steps:8}); await page.mouse.up()
+  const editor = frame.locator('.komu-text-editor [contenteditable=true]'), bar = frame.locator('.komu-text-bar')
+  await editor.fill('Año / Estación\n2005 293 246\n2006 301 252')
+  await expect(editor).toBeFocused()
+  await expect(dock.locator('[data-tool=select]')).toHaveClass(/active/)
+  await expect(frame.locator('komu-shape-menu')).toBeHidden()
+  await expect(bar).toBeVisible()
+  let buttonWidth, barWidth
+  for (const zoom of [.25,.55,1,2]) {
+    await frame.evaluate(zoom => window.__komuboard.canvas.restoreStudyView({x:0,y:0,zoom}),zoom)
+    const button = await bar.locator('[data-act=align]').boundingBox(), bounds = await bar.boundingBox()
+    assert.ok(button.width>=34); assert.ok(button.height>=34)
+    if (buttonWidth) assert.ok(Math.abs(button.width-buttonWidth)<1)
+    if (barWidth) assert.ok(Math.abs(bounds.width-barWidth)<1)
+    buttonWidth=button.width
+    barWidth=bounds.width
+    assert.ok(bounds.x>=0 && bounds.x+bounds.width<=1440 && bounds.y>=0 && bounds.y+bounds.height<=1000)
+  }
+  await frame.evaluate(() => window.__komuboard.canvas.restoreStudyView({x:0,y:0,zoom:.55}))
+  const shape = await frame.locator('.komu-text-editor').boundingBox()
+  const handle = frame.locator('.komu-text-resize .h-se'); await expect(handle).toBeVisible()
+  const grip = await handle.boundingBox()
+  await page.mouse.move(grip.x+grip.width/2,grip.y+grip.height/2); await page.mouse.down()
+  await page.mouse.move(grip.x+grip.width/2+110,grip.y+grip.height/2+55,{steps:8}); await page.mouse.up()
+  await expect(editor).toHaveCount(0)
+  const saved = await frame.evaluate(() => [...window.__komuboard.doc.getMap('objects').values()].find(map => map.get('shape') && map.get('runs')?.some(run => run.text.includes('2005'))).toJSON())
+  assert.ok(Math.abs(saved.width*.55-shape.width-110)<2)
+  assert.ok(Math.abs(saved.height*.55-shape.height-55)<2)
+  assert.match(saved.runs.map(run=>run.text).join(''),/2006/)
+  await expect(dock.locator('[data-tool=select]')).toHaveClass(/active/)
+})
+
+test('study plain text can be centered and a blank table can be created and edited from plus', { timeout: 90000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
+  const context = await browser.newContext({ viewport: { width:1440,height:1000 } }); await fixture(context)
+  const page = await context.newPage(); await page.goto(origin+'/study-fixture?board=target'); await loaded(page)
+  if (await page.getByRole('button',{name:'Aceptar',exact:true}).isVisible()) await page.getByRole('button',{name:'Aceptar',exact:true}).click()
+  const frame = engine(page)
+  await frame.evaluate(() => window.__komuboard.canvas.textLayer.editOrCreate({x:450,y:350}))
+  const editor = frame.locator('.komu-text-editor[contenteditable=true]'); await editor.fill('Unidad 8\nSeries cronológicas')
+  await frame.locator('.ctb-align').click(); await frame.locator('[data-align=center]').click()
+  assert.equal(await editor.evaluate(el => getComputedStyle(el).textAlign),'center')
+  await editor.press('Control+Enter')
+  await frame.locator('.study-plus').click(); await page.getByRole('button',{name:'Tabla',exact:true}).click()
+  await frame.getByRole('button',{name:'Editar tabla',exact:true}).click()
+  const formula = page.getByRole('textbox',{name:'Fórmula o valor de A1',exact:true})
+  await formula.fill('=2+3'); await formula.press('Enter')
+  await page.getByRole('button',{name:'Agregar fila',exact:true}).click()
+  await page.getByRole('button',{name:'Agregar columna',exact:true}).click()
+  await page.getByRole('button',{name:'Guardar tabla',exact:true}).click()
+  await expect(frame.locator('.study-sheet td').first()).toHaveText('5')
+  const table = await frame.evaluate(() => [...window.__komuboard.doc.getMap('objects').values()].find(map => map.get('study')?.kind==='table').toJSON())
+  assert.equal(table.study.table.cells.length,5); assert.equal(table.study.table.cells[0].length,4)
+  assert.equal(table.width,38+4*114); assert.equal(table.height,59+5*33)
+  await page.getByRole('button',{name:'Volver a Estudio',exact:true}).click()
+  await page.getByRole('button',{name:'Reabrir',exact:true}).click(); await loaded(page)
+  await expect(engine(page).locator('.study-sheet td').first()).toHaveText('5')
+})
+
 test('tree nodes retain independent PDF source positions and restore them before revealing the retained reader', { timeout: 90000 }, async t => {
   const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await fixture(context)
@@ -181,6 +451,43 @@ test('tree nodes retain independent PDF source positions and restore them before
   await page.getByRole('button', {name:'Reabrir',exact:true}).click(); await loaded(page)
   await expect.poll(() => position('topic-a')).toEqual({pdfId,hash:'#page=8&zoom=150,0,100'})
   await expect.poll(() => position('topic-b')).toEqual({pdfId,hash:'#page=5&zoom=100,0,180'})
+})
+
+test('PDF context follows the selected branch even when another PDF is pinned', { timeout: 60000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await fixture(context)
+  const page = await context.newPage(); await page.goto(origin + '/study-fixture?board=first'); await loaded(page)
+  if (await page.getByRole('button', { name: 'Aceptar', exact: true }).isVisible()) await page.getByRole('button', { name: 'Aceptar', exact: true }).click()
+  await engine(page).evaluate(() => {
+    const { doc } = window.__komuboard, objects = doc.getMap('objects'), MapType = objects.constructor
+    doc.transact(() => {
+      const pdfs = [...objects.values()].filter(map => map.get('study')?.kind === 'pdf')
+      for (const [i, pdf] of pdfs.entries()) {
+        pdf.set('branchParent', 'root'); pdf.set('study', { ...pdf.get('study'), pinned: i === 1 })
+      }
+      for (const row of [
+        { id: 'root', branchEnabled: true },
+        { id: 'topic', branchParent: 'local-branch' },
+        { id: 'local-branch', branchParent: 'root' },
+        { id: 'unrelated', branchEnabled: true },
+      ]) {
+        const map = new MapType()
+        for (const [key, value] of Object.entries({ type: 'text', x: 400, y: 300, runs: [{ text: row.id }], fontSize: 24, fontFamily: 'Arial', align: 'left', authorId: 'test', ...row })) map.set(key, value)
+        objects.set(row.id, map); doc.getArray('order').push([row.id])
+      }
+      pdfs[0].set('branchParent', 'local-branch')
+    })
+    window.__komuboard.canvas.selectById('topic')
+  })
+  await engine(page).locator('body').press('<')
+  const pdf = page.getByTitle('Lector de PDF de la pizarra'); await expect(pdf).toBeVisible()
+  const reader = page.frames().find(frame => frame.url().includes('mode=reader'))
+  assert.equal(await reader.evaluate(() => window.reference.materialId), 1)
+  assert.equal(await reader.evaluate(() => window.context.nodeId), 'topic')
+  await reader.locator('body').press('<')
+  await engine(page).evaluate(() => window.__komuboard.canvas.selectById('unrelated'))
+  await engine(page).locator('body').press('<')
+  await expect(pdf).not.toBeVisible()
 })
 
 test('study pages keep unsaved edits protected until the local checkpoint finishes', { timeout: 60000 }, async t => {
@@ -1460,7 +1767,7 @@ test('study compact palettes notes keep their horizontal layout and editing focu
   assert.deepEqual(errors, [])
 })
 
-test('study compact palettes shapes stay armed, remember colors and sync their placements', { timeout: 120000 }, async t => {
+test('study compact palettes shapes return to selection on typing, remember colors and sync their placements', { timeout: 120000 }, async t => {
   const { page, errors } = await pageRegression(t, 'compact-shapes')
   await page.goto(origin + '/study-fixture?board=compact-shapes'); await loaded(page)
   const frame = engine(page), dock = frame.locator('komu-tool-dock')
@@ -1475,9 +1782,13 @@ test('study compact palettes shapes stay armed, remember colors and sync their p
   assert.ok(menuBox.y + menuBox.height < dockBox.y)
   await menu.locator('[data-kind="ellipse"]').click()
   await expect(dock.locator('[data-tool="shapes"]')).toHaveAttribute('data-shape', 'ellipse')
-  await page.mouse.click(700, 250); await editor.fill('Primera elipse')
+  await page.mouse.click(700, 250)
+  await editor.fill('Primera elipse')
+  await expect(dock.locator('[data-tool="select"]')).toHaveClass(/active/)
+  await dock.locator('[data-tool="shapes"]').click()
   await menu.locator('[data-kind="ellipse"]').click()
   await page.mouse.click(1000, 250); await editor.fill('Segunda elipse')
+  await dock.locator('[data-tool="shapes"]').click()
   await menu.locator('[data-kind="rectangle"]').click()
   assert.equal((await shapes()).filter(shape => shape.shape === 'ellipse').length, 2)
   assert.ok((await shapes()).every(shape => shape.bg?.toLowerCase() === '#8950ff'))
@@ -1486,6 +1797,7 @@ test('study compact palettes shapes stay armed, remember colors and sync their p
   await hex.fill('#14b8a6'); await hex.press('Tab'); await page.keyboard.press('Escape')
   await expect(menu).toBeVisible()
   await page.mouse.click(1000, 450); await editor.fill('Rectángulo verde')
+  await dock.locator('[data-tool="shapes"]').click()
   await menu.locator('[data-kind="arrow"]').click()
   await page.mouse.move(850, 650); await page.mouse.down(); await page.mouse.move(1050, 650, { steps: 4 }); await page.mouse.up()
   assert.ok((await objects()).some(object => object.type === 'connector' && object.color?.toLowerCase() === '#14b8a6'))
@@ -1495,6 +1807,7 @@ test('study compact palettes shapes stay armed, remember colors and sync their p
   await expect(frame.locator('komu-shape-panel')).toBeHidden()
   await expect.poll(() => frame.evaluate(() => window.__komuboard.canvas.tool)).toBe('shapes')
   await page.mouse.click(1100, 750); await editor.fill('Hexágono directo')
+  await dock.locator('[data-tool="shapes"]').click()
   await menu.locator('[data-kind="cylinder"]').click()
   assert.ok((await shapes()).some(shape => shape.shape === 'hexagon'))
   await page.screenshot({ path: 'test-results/study-figjam/shapes-horizontal.png' })

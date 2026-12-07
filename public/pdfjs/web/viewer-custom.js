@@ -2559,7 +2559,7 @@
     button.type = "button";
     button.className = "toolbarButton pdfjs-node-position-button";
     button.hidden = true;
-    button.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 3 5 5-4 1-3 5-1 4-7-7 4-1 5-3zM9 15l-6 6"/></svg>';
+    button.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="pin-head" fill="none" d="m16 3 5 5-4 1-3 5-1 4-7-7 4-1 5-3z"/><path fill="none" d="m9 15-6 6"/></svg>';
     button.addEventListener("click", () => {
       const hash = state.boardReadingHash || state.app?.pdfViewer?._location?.pdfOpenParams;
       if (!state.boardNodeContext?.canPin || typeof hash !== "string") return;

@@ -4031,6 +4031,17 @@ input[type="range"] {
   margin: 3px 3px;
   background: var(--border, #e3e6ea);
 }
+.komu-text-bar.compact-mode {
+  --surface-2: #393939;
+  background: #242424;
+  border-color: #3a3a3a;
+  color: #ffffff;
+}
+.komu-text-bar.compact-mode > :not(.ctb-shape-kind):not(.ctb-fill):not(.ctb-border) {
+  display: none !important;
+}
+.komu-text-bar.compact-mode .ctb-border-ico { color: inherit !important; }
+.komu-text-bar.compact-mode .ctb-fill-dot { border-color: #ffffff66; }
 .komu-text-bar .ctb-btn,
 .komu-text-bar .ctb-text {
   display: inline-flex;

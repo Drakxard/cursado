@@ -1,5 +1,6 @@
 import { installNightReadability } from "./night-readability";
 import { installStudyBridge } from "./study-bridge";
+import { createBoardSearch } from "./board-search";
 import { loadBoardIdentity, saveBoardIdentity, PROFILE_KEY } from "./identity";
 import { startVisibleTask } from '../../../../lib/client/visible-task';
 import "./styles.css";
@@ -481,6 +482,7 @@ const selectionBar = createSelectionBar({
   onSendBack: () => canvas.sendSelectionToBack(),
   onGroup: () => canvas.groupSelection(),
   onUngroup: () => canvas.ungroupSelection(),
+  onCenter: axis => canvas.centerSelection(axis),
   onLock: () => canvas.toggleSelectionLock(),
   onDelete: () => canvas.deleteSelection(),
 });
@@ -1722,6 +1724,7 @@ updateConn();
 applyTranslations();
 
 let disposeStudyBridge = installStudyBridge(ydoc, provider, canvas);
+let boardSearch = createBoardSearch({ doc: ydoc, canvas, board: boardEl });
 let changingStudyPage = false;
 window.addEventListener('message', event => {
   const data = event.data;
@@ -1731,6 +1734,7 @@ window.addEventListener('message', event => {
   boardEl.inert = true;
   try {
     const preferences = canvas.studyToolPreferences();
+    boardSearch.destroy();
     endMiddlePan();
     contextMenu.close();
     // Flush and release the old page before allocating any new content.
@@ -1774,6 +1778,7 @@ window.addEventListener('message', event => {
     window.__komuboard = { doc: ydoc, provider, awareness: provider.awareness, canvas };
     paintRoomName(); renderPresenceRow(); updateConn();
     disposeStudyBridge = installStudyBridge(ydoc, provider, canvas);
+    boardSearch = createBoardSearch({ doc: ydoc, canvas, board: boardEl });
   } catch (error) {
     boardEl.inert = false;
     parent.postMessage({ type: 'study-board:error', session: data.session, boardId: data.boardId, error: String(error) }, location.origin);

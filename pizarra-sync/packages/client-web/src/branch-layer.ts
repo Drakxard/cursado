@@ -49,17 +49,19 @@ export class BranchLayer {
   private dragActive = false;
   /** Drag expansion is local preview until a destination is committed. */
   readonly expanded = new Set<string>();
+  /** Find reveals are local and independent of drag previews and saved folding. */
+  readonly searchExpanded = new Set<string>();
   private dragRect?: BranchRect;
   private dragMoving = new Set<string>();
 
   private targetAt(rect: BranchRect, moving: Set<string>): string | undefined {
-    const pad = 4 / Math.max(.01, this.host.camera().scale);
+    const pad = 32 / Math.max(.01, this.host.camera().scale);
     let target: string | undefined, best = Infinity;
     for (const id of [...objectsMap(this.host.doc).keys()].sort()) {
       if (!this.index.enabled.has(id) || !this.acceptsChildren(id, moving)) continue;
       const r = this.host.bounds(id);
       if (!r) continue;
-      // Exactly the toggle's visible 24 x 28 world-space box, plus screen-space tolerance.
+      // A generous screen-space margin lets objects approach the toggle at any zoom.
       const x = r.x + r.width + 5, y = r.y + r.height / 2 - 14;
       if (rect.x + rect.width < x - pad || rect.x > x + 24 + pad ||
           rect.y + rect.height < y - pad || rect.y > y + 28 + pad) continue;
@@ -150,7 +152,7 @@ export class BranchLayer {
   };
 
   sync(): void {
-    this.index = new BranchIndex(this.host.doc, this.folded, this.expanded);
+    this.index = new BranchIndex(this.host.doc, this.folded, [...this.expanded, ...this.searchExpanded]);
     if (
       this.selectedEdge &&
       (!this.isVisible(this.selectedEdge) ||

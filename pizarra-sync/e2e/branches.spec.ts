@@ -74,6 +74,58 @@ async function select(page: Page, id = "root") {
 }
 const editor = (page: Page) => page.locator(".komu-text-editor[contenteditable=true]");
 const toggle = (page: Page, id = "root") => page.locator(`[data-branch-toggle="${id}"]`);
+async function pasteRows(page: Page, text: string) {
+  await editor(page).evaluate((el, text) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", text);
+    el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData }));
+  }, text);
+}
+
+for (const pasted of [false, true]) test(`new branch writing preserves paragraphs, blank lines and draft geometry on the first commit (pasted: ${pasted})`, async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-first-writing"));
+  try {
+    await seed(a.page); await select(a.page);
+    await a.page.keyboard.press("Control+Enter");
+    if (pasted) await pasteRows(a.page, "Texto pegado. Para acomodar manualmente.");
+    const text = "Primera frase. Segunda frase.\n\nTexto acomodado manualmente.\nOtra línea.";
+    await editor(a.page).fill(text);
+    const geometry = await a.page.evaluate(() => {
+      const e = (window as any).__komuboard.canvas.textLayer.edit;
+      return { x: e.x, y: e.y };
+    });
+    await editor(a.page).press("Control+Enter");
+    const rows = await children(a.page);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].runs.map((r: any) => r.text).join("")).toBe(text);
+    expect(rows[0]).toMatchObject(geometry);
+    await toggle(a.page).click(); await toggle(a.page).click();
+    await a.page.reload();
+    await expect(a.page.locator(`.komu-text[data-id="${rows[0].id}"]`)).toBeVisible();
+    expect(await objJSON(a.page, rows[0].id)).toEqual(rows[0]);
+  } finally { await a.close(); }
+});
+
+test("forward and sibling arrows preserve open subtrees until returning left", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-open-navigation"));
+  try {
+    await seed(a.page, [
+      { id: "a", x: 390, y: 160, runs: [{ text: "A" }], branchParent: "root" },
+      { id: "a-detail", x: 650, y: 160, runs: [{ text: "Detalle A" }], branchParent: "a" },
+      { id: "b", x: 390, y: 300, runs: [{ text: "B" }], branchParent: "root" },
+      { id: "b-detail", x: 650, y: 300, runs: [{ text: "Detalle B" }], branchParent: "b" },
+    ]);
+    await select(a.page);
+    for (const key of ["ArrowRight", "ArrowDown", "ArrowUp"])
+      await a.page.keyboard.press(key);
+    for (const id of ["a-detail", "b-detail"])
+      await expect(a.page.locator(`.komu-text[data-id="${id}"]`)).toBeVisible();
+    await a.page.keyboard.press("ArrowLeft");
+    await expect(toggle(a.page)).toHaveText(">");
+    expect((await objJSON(a.page, "a"))?.branchCollapsed).toBe(true);
+    expect((await objJSON(a.page, "b"))?.branchCollapsed).toBe(true);
+  } finally { await a.close(); }
+});
 
 for (const state of ["open", "collapsed", "leaf"] as const) {
   test(`association targets ${state} nodes consistently at different zoom levels`, async ({ browser }) => {
@@ -98,7 +150,8 @@ for (const state of ["open", "collapsed", "leaf"] as const) {
         const box = (await target.boundingBox())!;
         await a.page.mouse.move(source.x + 10 * scale, source.y + source.height / 2);
         await a.page.mouse.down();
-        await a.page.mouse.move(box.x + box.width + 17 * scale, box.y + box.height / 2, { steps: 12 });
+        // Leave 22 screen pixels between the dragged object and the toggle.
+        await a.page.mouse.move(box.x + box.width + 39 * scale + 22, box.y + box.height / 2, { steps: 12 });
         await expect(target).toHaveClass(/branch-association-candidate/);
         await a.page.mouse.up();
         expect((await objJSON(a.page, "moving"))?.branchParent).toBe("target");
@@ -450,7 +503,7 @@ test("images 1–4: immediate editor, independent rich rows, edge selector and r
   await expect(toggle(a.page)).toHaveCount(1);
   await expect(a.page.locator('[data-branch-edge="root"]')).toBeVisible();
   await a.page.screenshot({ path: testInfo.outputPath("initial-editor.png") });
-  await editor(a.page).fill(
+  await pasteRows(a.page,
     "Unidad 1: Probabilidad.\nUnidad 2: Variables aleatorias.\n\nUnidad 3: Características.",
   );
   await editor(a.page).press("Control+Enter");
@@ -1144,7 +1197,7 @@ test("two sessions share folds, branch modes and restored content after reload",
   await seed(a.page);
   await select(a.page);
   await a.page.keyboard.press("Control+Enter");
-  await editor(a.page).fill("Uno.\nDos.");
+  await pasteRows(a.page, "Uno.\nDos.");
   await editor(a.page).press("Control+Enter");
   await expect.poll(async () => (await children(b.page)).length).toBe(2);
   await toggle(a.page).click();

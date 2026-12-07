@@ -34,6 +34,27 @@ function fixture() {
 }
 
 describe("editable outline branches", () => {
+  it("image groups form one tree row, carry their members and detach as one unit", () => {
+    const doc = fixture();
+    for (const id of ["image-a", "image-b"]) addObject(doc, {
+      id, type: "image", src: "test.png", x: 400, y: id === "image-a" ? 100 : 200,
+      width: 120, height: 80, authorId: "test", groupId: "images",
+    });
+    expect(setBranchParent(doc, "image-b", "root")).toBe(true);
+    let index = new BranchIndex(doc);
+    expect(index.children.get("root")).toContain("image-a");
+    expect(index.children.get("root")).not.toContain("image-b");
+    expect(index.descendants("image-a").has("image-b")).toBe(true);
+    objectsMap(doc).get("root")!.set("branchCollapsed", true);
+    index = new BranchIndex(doc);
+    expect(index.hidden.has("image-a")).toBe(true);
+    expect(index.hidden.has("image-b")).toBe(true);
+    expect(setBranchParent(doc, "root", "image-b")).toBe(false);
+    expect(setBranchParent(doc, "image-b")).toBe(true);
+    index = new BranchIndex(doc);
+    expect(index.parents.has("image-a")).toBe(false);
+    expect(index.hidden.has("image-b")).toBe(false);
+  });
   it("previews expanded paths without modifying the saved document", () => {
     const doc = fixture();
     objectsMap(doc).get("root")!.set("branchCollapsed", true);

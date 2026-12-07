@@ -153,12 +153,15 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
       else ancestor = index.parents.get(ancestor)
     }
     if (nodeId && !pdfId) {
-      let root = nodeId
-      while (index.parents.has(root)) root = index.parents.get(root)!
-      const pdfs = [root, ...index.descendants(root)].filter(id => isPdf(id))
-      pdfId = pdfs.find(id => (objects.get(id)?.get('study') as StudyAttachment)?.pinned) ?? pdfs[0]
+      // Search the selected branch before widening to its ancestors. A PDF that
+      // happened to be pinned elsewhere must not override this node's source.
+      let branch: string | undefined = nodeId
+      while (branch && !pdfId) {
+        pdfId = [branch, ...index.descendants(branch)].find(id => isPdf(id))
+        branch = index.parents.get(branch)
+      }
     }
-    pdfId ??= [...objects].find(([, map]) => { const study = map.get('study') as StudyAttachment | undefined; return study?.kind === 'pdf' && study.pinned })?.[0]
+    if (!nodeId) pdfId ??= [...objects].find(([, map]) => { const study = map.get('study') as StudyAttachment | undefined; return study?.kind === 'pdf' && study.pinned })?.[0]
     if (!pdfId) return false
     resumeReaderEdit = canvas.suspendStudyEdits()
     const study = objects.get(pdfId)!.get('study') as StudyAttachment
@@ -274,6 +277,7 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
   onWindow('message', event => {
     if (event.origin !== location.origin || event.source !== parent || event.data?.session !== session || event.data?.boardId !== boardId) return
     const data = event.data
+    if (data.type === 'study-board:find' && initialized) document.dispatchEvent(new Event('board-find-open'))
     if (data.type === 'study-board:reader-visibility' && data.visible === false) {
       const resume = resumeReaderEdit; resumeReaderEdit = undefined; resume?.()
     }
@@ -326,7 +330,11 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
     }
     if (data.type === 'study-board:update-table') {
       const map = objectsMap(doc).get(data.id), study = map?.get('study') as any
-      if (study?.kind === 'table') map!.set('study', { ...study, table: data.table })
+      if (study?.kind === 'table' && map?.get('locked') !== true) doc.transact(() => {
+        map!.set('study', { ...study, table: data.table })
+        map!.set('width', 38 + Math.max(1, ...data.table.cells.map((row: unknown[]) => row.length)) * data.table.cellWidth)
+        map!.set('height', 59 + data.table.cells.length * data.table.cellHeight)
+      })
     }
     if (data.type === 'study-board:countdowns') {
       document.querySelectorAll<HTMLElement>('[data-study="important"]').forEach(element => {

@@ -123,6 +123,10 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
       send('wheel', { deltaY: event.deltaY, deltaMode: event.deltaMode, clientX: event.clientX - bounds.left, clientY: event.clientY - bounds.top, ctrlKey: event.ctrlKey })
     }
     const keydown = (event: KeyboardEvent) => {
+      if (!readerVisible && (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault(); event.stopImmediatePropagation();
+        send('find'); frame.current?.focus(); return
+      }
       if (!(event.ctrlKey || event.metaKey) || !['=', '+', '-', '_', '0'].includes(event.key)) return
       event.preventDefault()
       event.stopImmediatePropagation()
@@ -332,6 +336,14 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
       send('insert', { object }); setUrl(''); setUrlInput(false)
     } catch (reason) { setError(String(reason)) }
   }
+  function addTable() {
+    const id = crypto.randomUUID();
+    const table = { id, name: 'Tabla', x: 0, y: 0, cellWidth: 114, cellHeight: 33,
+      cells: Array.from({ length: 4 }, () => Array.from({ length: 3 }, () => ({ input: '' }))) };
+    const object = studyCard(id, table.name, { kind: 'table', table });
+    delete object.x; delete object.y; object.width = 38 + 3 * 114; object.height = 59 + 4 * 33;
+    send('insert', { object }); setMenu(false); focusBoard();
+  }
   return <div role="dialog" aria-modal="true" aria-label={`Pizarra de ${name}`} className="fixed inset-0 z-[150] bg-white text-slate-900">
     {imageReader && <StudyImageViewer {...imageReader} theme={boardTheme} nightImages={nightImages} onClose={() => { setImageReader(null); requestAnimationFrame(focusBoard) }} />}
     <div inert={!!imageReader} style={{ display: 'contents' }}>
@@ -349,6 +361,7 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
     {!readerVisible && <StudyBoardPages rootHandle={rootHandle} rootId={pagesRootId} boardId={boardId} disabled={!ready || closing} onSelect={page => close(() => onPage(page))} onDuplicate={action => close(() => { void action().catch(reason => { setClosing(false); setError(String(reason)) }) })} theme={boardTheme} onImages={mode => send('night-images', { mode })} onTheme={() => send('toggle-theme')} />}
     {menu && <div ref={addMenu} role="dialog" aria-label="Agregar a la pizarra" style={{ position: 'fixed', ...menuPosition, width: 192, boxSizing: 'border-box', maxWidth: 'calc(100vw - 16px)', overflowY: 'auto', background: boardTheme === 'dark' ? '#191e27' : '#fff', color: boardTheme === 'dark' ? '#edf0f5' : '#202020' }} className="absolute z-30 flex flex-col gap-1 rounded-xl border p-2 shadow-lg">
       <button className="rounded px-4 py-2 text-left hover:bg-slate-100" onClick={() => { files.current?.click(); setMenu(false) }}>Agrega material</button>
+      <button className="rounded px-4 py-2 text-left hover:bg-slate-100" onClick={addTable}>Tabla</button>
       <button className="rounded px-4 py-2 text-left hover:bg-slate-100" onClick={() => { setUrlInput(true); setMenu(false) }}>Link Youtube</button>
       <button className="rounded px-4 py-2 text-left hover:bg-slate-100" onClick={() => { setSplit(true); setAttachment(null); setMenu(false) }}>Biblioteca</button>
     </div>}

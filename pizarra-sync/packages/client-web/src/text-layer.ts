@@ -117,6 +117,7 @@ export interface TextLayerOptions {
    *  menu / place bars): the box still bakes, but the tool must NOT revert to select (the user is
    *  picking what to draw next). */
   onCommitted?: (keepTool?: boolean, cancelTool?: boolean) => void;
+  onTextInput?: () => void;
   /** Fired each frame a shape's geometry changes visually (local drag/resize, peer glide) so the
    *  canvas can re-route connectors bound to it live (not just on the doc commit). */
   onShapesMoved?: () => void;
@@ -131,6 +132,8 @@ export interface TextLayerOptions {
 interface EditSession {
   /** New child editor, before it has any persistent board object. */
   branchParent?: string;
+  /** Bulk pastes can create siblings; ordinary writing stays in one node. */
+  branchRows?: boolean;
   id: string | null;
   /** The positioned box element (geometry, shape outline, fill). */
   el: HTMLDivElement;
@@ -623,6 +626,14 @@ export class TextLayer {
 
   /** One world-space contour for both connectors and collision clearance, even off screen. */
   branchBounds(id: string, includeHidden = false): BranchRect | null {
+    const members = this.branches.index.groupMembers.get(id);
+    if (members) {
+      const rects = members.flatMap(member => { const r = this.worldRectOf(member, includeHidden); return r ? [r] : []; });
+      if (!rects.length) return null;
+      const x = Math.min(...rects.map(r => r.x)), y = Math.min(...rects.map(r => r.y));
+      return { x, y, width: Math.max(...rects.map(r => r.x + r.width)) - x,
+        height: Math.max(...rects.map(r => r.y + r.height)) - y };
+    }
     const r = this.worldRectOf(id, includeHidden), obj = this.readObj(id);
     if (!r || !obj) return null;
     if (this.edit?.id === id) return r;
@@ -2192,7 +2203,7 @@ export class TextLayer {
   }
 
   private commitBranchRows(e: EditSession, runs: TextRun[], parent: string): void {
-    const lines = splitBranchRunLines(runs);
+    const lines = e.branchRows ? splitBranchRunLines(runs) : [runs];
     let y = e.y;
     const probe = document.createElement("div");
     probe.className = "komu-text";
@@ -2209,14 +2220,6 @@ export class TextLayer {
         probe.innerHTML = runsToHtml(line);
         return Math.max(e.fontSize * 1.4, probe.offsetHeight);
       });
-      if (e.branchParent && !e.id && !this.branches.index.children.get(parent)?.length) {
-        const bounds = this.worldRectOf(parent, true);
-        if (bounds)
-          y =
-            bounds.y +
-            bounds.height / 2 -
-            (heights.reduce((a, b) => a + b, 0) + Math.max(0, lines.length - 1) * 8) / 2;
-      }
       this.opts.doc.transact(() => {
         lines.forEach((line, i) => {
           const rowHeight = heights[i]!;
@@ -2513,6 +2516,7 @@ export class TextLayer {
     selectAll = false,
     caretAt?: { x: number; y: number },
   ): void {
+    this.bar.hide();
     const el = document.createElement("div");
     el.className = "komu-text komu-text-editor";
     if (session.branchParent) el.dataset.branchDraft = session.branchParent;
@@ -2567,6 +2571,7 @@ export class TextLayer {
       session.align,
       session.height,
     );
+    this.updateResizeChrome();
 
     el.addEventListener("pointerdown", (e) => e.stopPropagation()); // don't reach Konva (marquee/draw)
     const copyText = (event: ClipboardEvent): void => {
@@ -2616,6 +2621,9 @@ export class TextLayer {
       const rows = isBranch ? splitBranchRunLines(runs) : [runs];
       const html = rows.map((row) => runsToHtml(row, e.fontSize * this.opts.camera().scale, e.fontFamily)).join("<br>");
       document.execCommand("insertHTML", false, html);
+      // insertHTML emits input synchronously. Only an untouched bulk paste may
+      // split into rows; subsequent manual writing preserves the edited layout.
+      if (e.branchParent && !e.id) e.branchRows = replacing;
       // Absolute screen sizes bypass a differently styled destination span.
       // Convert them back to relative sizes so subsequent zooms remain exact.
       for (const span of editable.querySelectorAll<HTMLElement>('[style*="font-size"]')) {
@@ -2630,6 +2638,8 @@ export class TextLayer {
       this.positionBar();
     });
     editable.addEventListener("input", () => {
+      if (editable.textContent?.length) this.opts.onTextInput?.();
+      if (this.edit) this.edit.branchRows = false;
       this.scheduleEditBroadcast(); this.updateBranchDraft();
       if (!this.edit?.branchParent && !session.shape && !session.bg) this.branches.preview(session, session.id ?? undefined);
       else this.branches.layout();
@@ -2906,11 +2916,10 @@ export class TextLayer {
   }
 
   private positionBar(): void {
-    const scale = this.opts.camera().scale;
-    if (this.edit) this.bar.positionOver(this.edit.el.getBoundingClientRect(), scale);
+    if (this.edit) this.bar.positionOver(this.edit.el.getBoundingClientRect());
     else if (this.barSelId) {
       const el = this.els.get(this.barSelId);
-      if (el) this.bar.positionOver(el.getBoundingClientRect(), scale);
+      if (el) this.bar.positionOver(el.getBoundingClientRect());
     }
   }
   private reflectBar(): void {
@@ -2920,6 +2929,18 @@ export class TextLayer {
   /** Selecting and moving a box does not enter text editing. */
   private updateSelectionBar(): void {
     if (this.edit) return;
+    const id = this.selected.size === 1 ? [...this.selected][0] : undefined;
+    const obj = id ? this.boxObj(id) : null;
+    if (id && obj?.shape && !obj.study && !obj.locked && !this.remoteEditIds.has(id) &&
+        !this.moveState && !this.resizing && !this.rotating && !this.groupSelected &&
+        this.opts.canOpenLink?.() !== false && this.els.has(id)) {
+      this.barSelId = id;
+      this.bar.showForSelection({ ...this.barState(), shape: obj.shape, fill: obj.bg ?? "#ffffff",
+        borderColor: obj.borderColor ?? SHAPE_STROKE, borderStyle: obj.borderStyle ?? "solid",
+        fontFamily: obj.fontFamily, fontSize: obj.fontSize, align: obj.align });
+      this.positionBar();
+      return;
+    }
     this.barSelId = null;
     this.bar.hide();
   }
@@ -2936,6 +2957,7 @@ export class TextLayer {
       fontSize: e?.fontSize ?? DEFAULT_TEXT_SIZE,
       color: document.queryCommandValue("foreColor") || INK,
       highlight: selectedHighlight(),
+      align: e?.align ?? "left",
     };
     // Shape mode adds the shape kind / fill / border / alignment so the bar can show its extra controls.
     if (e?.shape != null) {
@@ -2966,6 +2988,16 @@ export class TextLayer {
   studyContextIds(): string[] {
     const id = this.edit?.id ?? this.edit?.branchParent;
     return id ? [id] : this.selectedIds();
+  }
+  revealSearchResult(id?: string): void {
+    this.finishCameraMotion();
+    this.branches.searchExpanded.clear();
+    let parent = id ? this.branches.index.parents.get(id) : undefined;
+    while (parent) {
+      this.branches.searchExpanded.add(parent);
+      parent = this.branches.index.parents.get(parent);
+    }
+    this.render();
   }
   isSelected(id: string): boolean {
     return this.selected.has(id);
@@ -3268,8 +3300,9 @@ export class TextLayer {
     this.updateResizeChrome(); // keep the handles glued to the box while it moves
     this.opts.onShapesMoved?.(); // re-route connectors bound to the moving shapes (live)
     this.rerouteBoundConnectors(); // …and re-paint the visible DOM connectors so they follow too
-    const single = this.selected.size === 1 ? [...this.selected][0] : undefined;
-    const moving = single ? this.worldRectOf(single) : null;
+    const ids = [...this.selected], root = this.branches.index.groupRoots.get(ids[0]!);
+    const single = ids.length === 1 ? ids[0] : root && ids.every(id => this.branches.index.groupRoots.get(id) === root) ? root : undefined;
+    const moving = single ? this.branchBounds(single) : null;
     if (this.branchMoveIds.size) {
       this.branches.updateDragConnections(this.selected, this.branchMoveIds);
       this.branches.dragOver(world, this.branchMoveIds, moving ?? undefined, single);
@@ -4018,6 +4051,23 @@ export class TextLayer {
 
   /** Show + position the handle box over the single selected box (hidden for 0 / many / editing). */
   private updateResizeChrome(): void {
+    // A shape's editor still exposes its box handles. Grabbing one saves the
+    // text and hands the same gesture to the normal object resize operation.
+    const editing = this.edit;
+    if (editing?.shape && (!editing.id || this.objects.get(editing.id)?.get("locked") !== true)) {
+      const box = this.ensureResizeEl(), cam = this.opts.camera();
+      box.style.display = "";
+      box.dataset.id = editing.id ?? "";
+      box.style.left = `${editing.x * cam.scale + cam.x}px`;
+      box.style.top = `${editing.y * cam.scale + cam.y}px`;
+      box.style.width = `${editing.el.offsetWidth}px`;
+      box.style.height = `${editing.el.offsetHeight}px`;
+      box.classList.add("komu-text-resize-shape");
+      box.classList.remove("komu-text-resize-stamp", "komu-text-resize-image", "komu-text-resize-stroke", "komu-text-resize-locked");
+      box.classList.toggle("komu-text-resize-square", !!shapeDef(editing.shape)?.lockAspect);
+      this.applyRotation(box, editing.rotation ?? 0);
+      return;
+    }
     const ids = [...this.selected];
     const id = ids.length === 1 ? ids[0] : undefined;
     const m = id ? this.objects.get(id) : null;
@@ -4162,9 +4212,21 @@ export class TextLayer {
     this.dotsEl.replaceChildren(...dots);
   }
 
+  private finishShapeEditForTransform(): void {
+    if (this.edit?.shape) {
+      this.opts.onTextInput?.();
+      const editingId = this.edit.id, previous = new Set(this.objects.keys());
+      this.commit();
+      const savedId = editingId ?? [...this.objects.keys()].find(id => !previous.has(id) && this.objects.get(id)?.get("type") === "text");
+      if (!savedId) return;
+      this.selectText(savedId);
+    }
+  }
+
   private beginResize(e: PointerEvent, handle: string): void {
     e.preventDefault();
     e.stopPropagation(); // a handle drag is not a canvas marquee/move
+    this.finishShapeEditForTransform();
     const id = this.resizeEl?.dataset.id;
     if (!id) return;
     const m = this.objects.get(id);
@@ -4582,6 +4644,7 @@ export class TextLayer {
   private beginRotate(e: PointerEvent): void {
     e.preventDefault();
     e.stopPropagation(); // a rotate drag is not a canvas marquee/move
+    this.finishShapeEditForTransform();
     const id = this.resizeEl?.dataset.id;
     const m = id ? this.objects.get(id) : undefined;
     const obj = m ? readObject(m) : null;
