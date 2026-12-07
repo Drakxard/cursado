@@ -653,6 +653,7 @@ export class TextLayer {
       const r = this.worldRectOf(id);
       if (!r) return null;
       const obj = this.readObj(id);
+      if (obj?.type === "text" && !obj.shape && !obj.bg && !obj.study && !runsToText(obj.runs).trim()) return null;
       const size = obj ? this.branchSize(obj) : undefined;
       const offset = moves.get(id);
       return { x: r.x + (offset?.dx ?? 0), y: r.y + (offset?.dy ?? 0),

@@ -3266,7 +3266,6 @@ export class BoardCanvas {
     this.textTapEdit = null;
     this.groupMoving = false;
     this.groupMoveStart = null;
-    this.textLayer.cancelMove();
     if (this.drawing) {
       this.textLayer.removeInkDraft("local"); // cancelled → drop the DOM preview
       this.drawing = null;
@@ -3287,6 +3286,7 @@ export class BoardCanvas {
       // in-progress endpoint/body preview is cleared by previewConnector/effectiveGeom reset — so
       // dropping the live drafts above fully restores the committed view.
     }
+    this.textLayer.cancelMove();
   }
 
   // ---- hand-pan cursor (wheel-zoom + grid tracking live in ViewportController) ----

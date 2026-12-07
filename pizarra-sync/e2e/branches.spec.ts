@@ -1252,6 +1252,7 @@ test("expansion clears only real contours and remote rendering does not produce 
       { id: "new-detail", x: 700, y: 100, width: 250, runs: [{ text: "Calculo estacional\nSegunda linea\nTercera linea" }], branchParent: "upper" },
       { id: "lower", x: 390, y: 120, width: 650, runs: [{ text: "Formula multilinea\nSegunda linea\nTercera linea" }], branchParent: "root", branchCollapsed: true },
       { id: "hidden-far", x: 1000, y: 3000, runs: [{ text: "Descendiente plegado" }], branchParent: "lower" },
+      { id: "blank-obstacle", x: 390, y: 100, width: 650, height: 200, runs: [{ text: "  " }], branchParent: "root" },
       { id: "unrelated", x: 1200, y: 100, runs: [{ text: "Otro arbol" }], branchEnabled: true },
     ]);
     await expect.poll(() => objJSON(b.page, "lower")).toEqual(await objJSON(a.page, "lower"));
@@ -1269,6 +1270,7 @@ test("expansion clears only real contours and remote rendering does not produce 
     expect((await objJSON(a.page, "upper"))?.y).toBe(100);
     expect((await objJSON(a.page, "new-detail"))?.y).toBe(100);
     expect(await objJSON(a.page, "unrelated")).toEqual(unrelated);
+    expect(await objJSON(a.page, "blank-obstacle")).toMatchObject({ x: 390, y: 100 });
     expect(Number((await objJSON(a.page, "hidden-far"))!.y) - Number(hidden!.y)).toBeCloseTo(Number(after!.y) - Number(before!.y), 8);
     await expect.poll(() => objJSON(b.page, "lower")).toEqual(after);
     await b.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.render());
