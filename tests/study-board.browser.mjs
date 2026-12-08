@@ -435,6 +435,7 @@ test('tree nodes retain independent PDF source positions and restore them before
   await reader.evaluate(() => window.pinAt('#page=5&zoom=100,0,180'))
   await expect.poll(() => position('topic-b')).toEqual({pdfId,hash:'#page=5&zoom=100,0,180'})
   await reader.locator('body').press('<')
+  await expect(pdf).not.toBeVisible()
   await open('topic-a')
   await expect(pdf).toBeVisible()
   assert.equal(await reader.evaluate(() => window.restoreHidden),'true')

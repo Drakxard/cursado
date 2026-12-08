@@ -168,7 +168,12 @@ export function BoardLibraryClient({authSession}:{authSession:AuthSession}) {
       }
       if(current) setResolved(true)
     })().catch(error=>{if(current)setError(error.message)})
-    return ()=>{current=false;controller.abort();if(objectUrl)URL.revokeObjectURL(objectUrl)}
+    const release = () => {
+      current=false;controller.abort()
+      if(objectUrl){URL.revokeObjectURL(objectUrl);objectUrl=null}
+    }
+    window.addEventListener('pagehide',release)
+    return ()=>{window.removeEventListener('pagehide',release);release()}
   },[reader,initialized,reference,root,memoryOnly])
   useEffect(() => { if (reader && error) send('board-library:reader-error') }, [reader, error])
   if(error) return <main style={{padding:24}}><p role="alert">{error}</p>{!memoryOnly&&isLocalStorageMode()&&!root&&<button onClick={()=>{
