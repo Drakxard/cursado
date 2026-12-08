@@ -140,7 +140,7 @@ test("lock: a locked connector can't be moved (endpoint-drag is a no-op)", async
   await a.close();
 });
 
-test("group: a grouped selection shows the Group chip + distinct box; a multi-select does not", async ({
+test("group: a grouped selection shows one frame without a label and still ungroups by keyboard", async ({
   browser,
 }) => {
   const a = await connectPeer(browser, uniqueRoom("groupchip"));
@@ -161,18 +161,18 @@ test("group: a grouped selection shows the Group chip + distinct box; a multi-se
   expect(await a.page.locator(".komu-group-box.is-group").count()).toBe(0);
   expect(await a.page.locator(".komu-group-ungroup:visible").count()).toBe(0);
 
-  // Group them → distinct (.is-group) box + visible "Group" chip.
+  // Group them → distinct (.is-group) box with no label.
   await a.page.keyboard.press(`${mod}+g`);
   await expect.poll(() => a.page.locator(".komu-group-box.is-group").count()).toBe(1);
-  await expect.poll(() => a.page.locator(".komu-group-ungroup:visible").count()).toBe(1);
+  await expect.poll(() => a.page.locator(".komu-group-ungroup:visible").count()).toBe(0);
 
-  // Clicking the chip ungroups.
-  await a.page.locator(".komu-group-ungroup").click();
+  // Ungroup remains available by keyboard.
+  await a.page.keyboard.press(`${mod}+Shift+g`);
   await expect.poll(async () => (await objJSON(a.page, "A"))!.groupId ?? null).toBeNull();
   await a.close();
 });
 
-test("group: a peer sees a 'Group' badge on a grouped selection (but not a multi-select)", async ({
+test("group: a peer sees one outer frame for both grouped and loose selections", async ({
   browser,
 }) => {
   const room = uniqueRoom("groupremote");
@@ -186,22 +186,24 @@ test("group: a peer sees a 'Group' badge on a grouped selection (but not a multi
   await a.page.keyboard.press("v");
   const ca = worldToScreen(cal, 80, 60);
   const cb = worldToScreen(cal, 320, 60);
-  const labelCount = (): Promise<number> =>
+  const frameCount = (): Promise<number> =>
     b.page.evaluate(() =>
-      (window as unknown as BoardWindow).__komuboard.canvas!.remoteGroupLabelCount(),
+      (window as unknown as BoardWindow).__komuboard.canvas!.remoteSelectionCount(),
     );
 
-  // A loose multi-select on A → B sees A's union box but NO "Group" badge.
+  // A loose multi-select on A gives B one union frame.
   await a.page.mouse.click(ca.x, ca.y);
   await a.page.keyboard.down("Shift");
   await a.page.mouse.click(cb.x, cb.y);
   await a.page.keyboard.up("Shift");
   await expect.poll(() => selCount(a.page)).toBe(2);
-  await expect.poll(() => labelCount()).toBe(0);
+  await expect.poll(() => frameCount()).toBe(1);
 
-  // A groups them → B now sees the "Group" badge on A's selection.
+  // Grouping keeps that same single frame.
   await a.page.keyboard.press(`${mod}+g`);
-  await expect.poll(() => labelCount(), { timeout: 5_000 }).toBe(1);
+  await expect.poll(() => frameCount(), { timeout: 5_000 }).toBe(1);
+  await expect(b.page.locator('.komu-text[data-id="A"]')).toHaveCSS('box-shadow', 'none');
+  await expect(b.page.locator('.komu-text[data-id="B"]')).toHaveCSS('box-shadow', 'none');
 
   await a.close();
   await b.close();

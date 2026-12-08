@@ -408,8 +408,6 @@ export class TextLayer {
   /** Transform box for a MULTI-node group (ADR-0009 Phase 3: replaces the Konva proxy + Transformer).
    *  Resizes/rotates every selected object as one unit via setGroupPreview/commitGroupTransform. */
   private groupEl: HTMLDivElement | null = null;
-  /** "Grouped — Ungroup" chip on the group box; shown only when the selection is one persistent group. */
-  private groupChip: HTMLButtonElement | null = null;
   private groupGeom: Map<
     string,
     { cx: number; cy: number; w: number; h: number; rot: number; font: number }
@@ -624,6 +622,7 @@ export class TextLayer {
   }
 
   private arrangingBranches = false;
+  private branchDraftSignature = '';
   private destroyed = false;
   private branchFlushQueued = false;
   private readonly pendingBranchLayouts = new Map<symbol, { changed: Set<string>; attached: Set<string>; expanded: Set<string> }>();
@@ -720,9 +719,9 @@ export class TextLayer {
   }
 
   /** Resolve actual visible contour intersections; never compact or recenter manual placement. */
-  private arrangeBranches(changed: Set<string>, attached = new Set<string>(), origin = BRANCH_LAYOUT_ORIGIN, expanded = new Set<string>()): void {
+  private arrangeBranches(changed: Set<string>, attached = new Set<string>(), origin = BRANCH_LAYOUT_ORIGIN, expanded = new Set<string>(), includeDraft = false): void {
     if (this.arrangingBranches || this.destroyed) return;
-    if (this.edit || this.moveState || this.resizing ||
+    if ((this.edit && !includeDraft) || this.moveState || this.resizing ||
         this.rotating || this.groupResize || this.groupRotate || this.groupPreview) {
       const pending = this.pendingBranchLayouts.get(origin) ?? { changed: new Set<string>(), attached: new Set<string>(), expanded: new Set<string>() };
       changed.forEach(id => pending.changed.add(id));
@@ -733,6 +732,7 @@ export class TextLayer {
     }
     this.branches.sync();
     const index = this.branches.index, gap = 16;
+    const draft = includeDraft ? this.branches.draft : null;
     const moves = new Map<string, { dx: number; dy: number }>();
     const affected = new Set(changed);
     for (const id of changed) {
@@ -763,7 +763,15 @@ export class TextLayer {
       const parent = index.parents.get(id), r = rect(id), p = parent ? rect(parent) : null;
       if (r && p && this.branches.isVisible(id)) shift(id, Math.max(0, p.x + p.width + 64 - r.x), 0);
     }
-    const contour = (id: string) => visible(id).flatMap(node => { const r = rect(node); return r ? [r] : []; });
+    const contour = (id: string) => {
+      const nodes = visible(id);
+      const boxes = nodes.flatMap(node => { const r = rect(node); return r ? [r] : []; });
+      if (draft && nodes.includes(draft.parent)) {
+        const offset = moves.get(draft.parent);
+        boxes.push({ ...draft.rect, x: draft.rect.x + (offset?.dx ?? 0), y: draft.rect.y + (offset?.dy ?? 0) });
+      }
+      return boxes;
+    };
     const clearance = (boxes: ReturnType<typeof contour>, obstacles: ReturnType<typeof contour>): number => {
       let dy = 0, before: number;
       do {
@@ -811,6 +819,13 @@ export class TextLayer {
     if (!moves.size) return;
     this.arrangingBranches = true;
     try {
+      // The pending child travels with its parent before its first document object exists.
+      const offset = draft ? moves.get(draft.parent) : undefined;
+      const e = this.edit;
+      if (offset && e && e.branchParent === draft?.parent) {
+        e.x += offset.dx; e.y += offset.dy;
+        this.layout(e.el, e.x, e.y, e.width, e.fontSize, e.fontFamily, e.align, e.height);
+      }
       this.opts.doc.transact(() => {
         const source = [...expanded].sort()[0];
         for (const [id, { dx, dy }] of moves) if (Math.abs(dx) > .01 || Math.abs(dy) > .01) {
@@ -823,6 +838,7 @@ export class TextLayer {
           }
         }
       }, origin);
+      if (draft) this.positionBar();
     } finally { this.arrangingBranches = false; }
   }
 
@@ -2246,10 +2262,20 @@ export class TextLayer {
           },
         }
       : null;
+    const draft = this.branches.draft;
+    // Camera rounding must not turn a zoom into a document layout change.
+    const signature = () => draft && e ? JSON.stringify([draft.parent, e.x, e.y, e.width, e.height, e.fontSize, e.fontFamily, e.align, e.editable.innerHTML]) : '';
+    if (signature() === this.branchDraftSignature || this.arrangingBranches) return;
+    this.branchDraftSignature = signature();
+    if (draft && !e?.id) {
+      this.arrangeBranches(new Set([draft.parent]), new Set(), BRANCH_LAYOUT_ORIGIN, new Set([draft.parent]), true);
+      this.branchDraftSignature = signature();
+    }
   }
 
   private commitBranchRows(e: EditSession, runs: TextRun[], parent: string): void {
     const lines = e.branchRows ? splitBranchRunLines(runs) : [runs];
+    const inheritedShifts = e.branchParent ? this.readObj(parent)?.branchLayoutShifts : undefined;
     let y = e.y;
     const probe = document.createElement("div");
     probe.className = "komu-text";
@@ -2290,6 +2316,7 @@ export class TextLayer {
               authorId: String(this.opts.awareness.clientID),
               branchEnabled: true,
               branchCollapsed: true,
+              ...(inheritedShifts ? { branchLayoutShifts: structuredClone(inheritedShifts) } : {}),
               ...(this.objects.has(parent) ? { branchParent: parent } : {}),
             });
           }
@@ -3155,9 +3182,10 @@ export class TextLayer {
   }
 
   private refreshSelectionChrome(): void {
+    const grouped = this.selectionGroupId() !== null && !this.hasLockedSelection();
     for (const [id, el] of this.els) {
       const local = this.selected.has(id);
-      el.classList.toggle("selected", local); // local ring via the .komu-text.selected CSS rule
+      el.classList.toggle("selected", local && !grouped); // local ring via the .komu-text.selected CSS rule
       if (local) {
         el.style.boxShadow = "";
         el.style.borderRadius = "";
@@ -3839,22 +3867,6 @@ export class TextLayer {
       hd.addEventListener("pointerdown", (e) => this.beginGroupResize(e, h));
       box.appendChild(hd);
     }
-    // "Grouped" chip + Ungroup action (shown only for a real group — see updateGroupChrome). Surfaces
-    // that the selection IS a group (vs a loose multi-select) and makes ⌘⇧G discoverable.
-    const chip = document.createElement("button");
-    chip.type = "button";
-    chip.className = "komu-group-ungroup";
-    chip.title = "Ungroup (⌘⇧G)";
-    chip.setAttribute("aria-label", "Ungroup");
-    chip.innerHTML =
-      '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.5" y="2.5" width="6" height="6" rx="1"/><rect x="7.5" y="7.5" width="6" height="6" rx="1"/></svg><span>Group</span>';
-    chip.addEventListener("pointerdown", (e) => e.stopPropagation()); // don't start a group drag
-    chip.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.opts.onUngroup?.();
-    });
-    box.appendChild(chip);
-    this.groupChip = chip;
     this.root.appendChild(box);
     this.groupEl = box;
     return box;
@@ -3892,11 +3904,9 @@ export class TextLayer {
     box.style.top = `${u.y * cam.scale + cam.y}px`;
     box.style.width = `${u.width * cam.scale}px`;
     box.style.height = `${u.height * cam.scale}px`;
-    // Mark a real group distinctly (solid accent outline) + show the Ungroup chip; a loose multi-select
-    // keeps the plain handle box and hides the chip.
+    // A persistent group has one outline around its complete selection.
     const grouped = this.selectionGroupId() !== null;
     box.classList.toggle("is-group", grouped);
-    if (this.groupChip) this.groupChip.style.display = grouped ? "" : "none";
   }
 
   /** Snapshot each selected box's centre+size+rotation+font — the start state for a group gesture. */
@@ -4873,7 +4883,8 @@ export class TextLayer {
         color?: unknown;
       };
       const color = typeof st.color === "string" ? st.color : DEFAULT_PEER_COLOR;
-      if (Array.isArray(st.selection)) {
+      // Multi-object selections already have one shared frame on the canvas.
+      if (Array.isArray(st.selection) && st.selection.length === 1) {
         for (const id of st.selection) {
           if (typeof id === "string" && this.els.has(id)) sel.set(id, color);
         }
@@ -5345,6 +5356,7 @@ export class TextLayer {
     const hasText = runsToText(runs).trim().length > 0;
     const keep = hasText || e.bg != null || e.shape != null; // a sticky/shape persists when empty
     this.branches.draft = null; this.branches.preview();
+    this.branchDraftSignature = '';
     if (e.id) {
       const disp = this.els.get(e.id);
       if (disp) disp.style.display = ""; // unhide the display copy
@@ -5400,6 +5412,10 @@ export class TextLayer {
     // Stop the live broadcast last, so peers' ephemeral copy overlaps the freshly-committed doc
     // render (identical text/position) rather than briefly vanishing between the two.
     this.opts.awareness.setLocalStateField("textedit", null);
+    if (e.branchParent && !hasText) {
+      const changed = this.restoreBranchSpacing(new Set([e.branchParent]));
+      this.arrangeBranches(changed);
+    }
     // A finished edit leaves its box DESELECTED, so a later single click selects it (first click)
     // rather than immediately re-editing it (which made "single click activates the text").
     if (e.id && this.selected.delete(e.id)) this.opts.onSelectionChange?.();

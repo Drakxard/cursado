@@ -12,7 +12,7 @@ export class BranchIndex {
   readonly collapsed = new Set<string>();
   /** Spatial contents follow the tree but remain freely arranged within their area. */
   readonly spatial = new Set<string>();
-  /** Image groups occupy one tree row while retaining their original image objects. */
+  /** Persistent groups occupy one tree row while retaining their original objects. */
   readonly groupRoots = new Map<string, string>();
   readonly groupMembers = new Map<string, string[]>();
   private readonly modes = new Map<string, BranchMode>();
@@ -25,8 +25,8 @@ export class BranchIndex {
       if (typeof group === "string" && group) groups.set(group, [...(groups.get(group) ?? []), id]);
     }
     for (const members of groups.values()) {
-      if (members.length < 2 || members.some(id => objects.get(id)?.get("type") !== "image")) continue;
-      members.sort();
+      if (members.length < 2 || members.every(id => objects.get(id)?.get("type") === "connector")) continue;
+      members.sort((a, b) => Number(objects.get(a)?.get("type") === "connector") - Number(objects.get(b)?.get("type") === "connector") || (a < b ? -1 : a > b ? 1 : 0));
       this.groupMembers.set(members[0]!, members);
       for (const id of members) this.groupRoots.set(id, members[0]!);
     }

@@ -226,9 +226,6 @@ export class BoardCanvas {
   /** One group box per peer (keyed by clientId) drawn around a peer's multi-node selection, in their
    *  colour — mirrors the local group/transform box so others see the grouping in realtime. */
   private readonly remoteSelGroupRects = new Map<number, Konva.Rect>();
-  /** A non-interactive "Group" badge per peer whose selection is a real (persistent) group — shows the
-   *  grouped state to other users in their colour (the interactive Ungroup chip stays local). */
-  private readonly remoteGroupLabels = new Map<number, Konva.Label>();
   /** Floating tooltip (avatar + name) shown when hovering another user's selection on the canvas. */
   private peerTip: HTMLElement | null = null;
   /** The stamp the next canvas tap places (`mark:<name>` | `emoji:<codepoint>`), or null. */
@@ -2120,7 +2117,7 @@ export class BoardCanvas {
     const id = ids[0]!, branches = this.textLayer.branches, index = branches.index;
     const parent = index.parents.get(id);
     const sortRows = (rows: string[]) => [...rows].sort((a, b) => {
-      const ra = this.textLayer.worldRectOf(a, true), rb = this.textLayer.worldRectOf(b, true);
+      const ra = this.textLayer.branchBounds(a, true), rb = this.textLayer.branchBounds(b, true);
       return (ra?.y ?? 0) - (rb?.y ?? 0) || (ra?.x ?? 0) - (rb?.x ?? 0) || a.localeCompare(b);
     });
     let next: string | undefined;
@@ -2137,14 +2134,15 @@ export class BoardCanvas {
         next = siblings[siblings.indexOf(id) + (key === "ArrowUp" ? -1 : 1)];
       }
     } else {
-      const current = this.textLayer.worldRectOf(id, true);
+      const current = this.textLayer.branchBounds(id, true);
       if (!current) return;
       const horizontal = key === "ArrowLeft" || key === "ArrowRight";
       const sign = key === "ArrowLeft" || key === "ArrowUp" ? -1 : 1;
       let best = Infinity;
-      for (const candidate of this.objects.keys()) {
+      const candidates = new Set([...this.objects.keys()].map(node => groupRoots.get(node) ?? node));
+      for (const candidate of candidates) {
         if (candidate === id || !branches.isVisible(candidate)) continue;
-        const r = this.textLayer.worldRectOf(candidate, true);
+        const r = this.textLayer.branchBounds(candidate, true);
         if (!r) continue;
         const dx = r.x + r.width / 2 - current.x - current.width / 2;
         const dy = r.y + r.height / 2 - current.y - current.height / 2;
@@ -2578,10 +2576,6 @@ export class BoardCanvas {
     const first = this.remoteSelections.getChildren()[0];
     return first ? first.x() : null;
   }
-  /** Test/debug hook: how many remote-peer "Group" badges are currently drawn. */
-  remoteGroupLabelCount(): number {
-    return this.remoteGroupLabels.size;
-  }
   /** Test/debug hook: how many remote-peer in-progress stroke previews are currently drawn. */
   remoteDrawCount(): number {
     return this.remoteDraws.size;
@@ -2926,7 +2920,6 @@ export class BoardCanvas {
     // Reuse one rect per (peer, object): update attrs in place rather than destroy + recreate,
     // so the per-frame outline refresh during an interpolated remote drag/resize is allocation-free.
     const seenGroups = new Set<number>();
-    const seenGroupLabels = new Set<number>();
     for (const { clientId, color, ids } of peers) {
       if (ids.length >= 2) {
         // Multi-node selection → ONE group box (in the peer's colour) around the whole union,
@@ -2949,34 +2942,7 @@ export class BoardCanvas {
             strokeWidth: 1.5 * inv,
             cornerRadius: 2 * inv,
           });
-          // A non-interactive "Group" badge above the box when this peer's selection IS a group — so
-          // others see the grouped state (the actionable Ungroup chip stays on the local user's box).
-          if (this.idsFormGroup(ids)) {
-            seenGroupLabels.add(clientId);
-            let label = this.remoteGroupLabels.get(clientId);
-            if (!label) {
-              label = new Konva.Label({ listening: false });
-              label.add(new Konva.Tag({ cornerRadius: 999 }));
-              label.add(
-                new Konva.Text({
-                  text: "Group",
-                  fontFamily: "Inter, system-ui, sans-serif",
-                  fontStyle: "600",
-                  fontSize: 11,
-                  fill: "#fff",
-                  padding: 5,
-                }),
-              );
-              this.remoteSelections.add(label);
-              this.remoteGroupLabels.set(clientId, label);
-            }
-            (label.getTag() as Konva.Tag).fill(color);
-            label.scale({ x: inv, y: inv }); // counter the camera so the badge stays screen-constant
-            label.position({
-              x: u.x - pad * 2,
-              y: u.y - pad * 2 - (label.height() + 5) * inv, // just above the box top edge
-            });
-          }
+
         }
         continue;
       }
@@ -3021,28 +2987,8 @@ export class BoardCanvas {
       box.destroy();
       this.remoteSelGroupRects.delete(cid);
     }
-    // drop "Group" badges for peers whose selection is no longer a group
-    for (const [cid, label] of this.remoteGroupLabels) {
-      if (seenGroupLabels.has(cid)) continue;
-      label.destroy();
-      this.remoteGroupLabels.delete(cid);
-    }
     this.cursorLayer.batchDraw();
   }
-  /** True if every id in a peer's selection shares one non-empty groupId — i.e. a real group, not a
-   *  loose multi-select (the grouping is a shared doc property, so we can read it locally). */
-  private idsFormGroup(ids: string[]): boolean {
-    if (ids.length < 2) return false;
-    let gid: string | null = null;
-    for (const id of ids) {
-      const g = this.objects.get(id)?.get("groupId");
-      if (typeof g !== "string" || !g) return false;
-      if (gid === null) gid = g;
-      else if (gid !== g) return false;
-    }
-    return true;
-  }
-
   /** Union AABB of an arbitrary id list (a peer's selection) across every node type — strokes,
    *  text/sticky/shape, and connectors — in content/world coords. null if none resolve locally. */
   private peerSelectionUnionRect(ids: string[]): Rect | null {

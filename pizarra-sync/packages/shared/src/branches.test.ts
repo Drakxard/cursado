@@ -34,6 +34,20 @@ function fixture() {
 }
 
 describe("editable outline branches", () => {
+  it("mixed groups form one navigable tree node and carry their children", () => {
+    const doc = fixture();
+    objectsMap(doc).get('a')!.set('groupId', 'mixed');
+    addObject(doc, { id:'a-ink', type:'stroke', points:[300,100,400,100], color:'#000', width:3, style:'solid', opacity:1, authorId:'test', groupId:'mixed' });
+    let index = new BranchIndex(doc);
+    expect(index.groupRoots.get('a-ink')).toBe('a');
+    expect(index.children.get('root')).toEqual(['a','b']);
+    expect(index.children.get('a')).toEqual(['aa']);
+    objectsMap(doc).get('root')!.set('branchCollapsed',true);
+    index = new BranchIndex(doc);
+    expect(['a','a-ink','aa'].every(id=>index.hidden.has(id))).toBe(true);
+    expect(setBranchParent(doc,'root','a-ink')).toBe(false);
+    doc.destroy();
+  });
   it("image groups form one tree row, carry their members and detach as one unit", () => {
     const doc = fixture();
     for (const id of ["image-a", "image-b"]) addObject(doc, {

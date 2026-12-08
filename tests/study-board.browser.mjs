@@ -109,6 +109,113 @@ async function send(page, type, data = {}) {
   }, { type, data })
 }
 
+test('new subbranches reserve space before typing, grow live and release empty draft spacing', { timeout:60000 }, async t => {
+  const browser = await chromium.launch({channel:process.env.CI?undefined:'chrome'}); t.after(()=>browser.close())
+  const context = await browser.newContext({viewport:{width:1440,height:1000}}); await fixture(context)
+  const page = await context.newPage(); await page.goto(origin+'/study-fixture?board=draft-spacing'); await loaded(page)
+  const frame = engine(page), errors=[]; page.on('pageerror',error=>errors.push(error.message))
+  await frame.evaluate(()=>{
+    const {doc,canvas}=window.__komuboard, objects=doc.getMap('objects'), MapType=objects.constructor
+    canvas.setTool('select'); canvas.restoreStudyView({x:0,y:0,zoom:1})
+    doc.transact(()=>{
+      for (const value of [
+        {id:'unit',x:80,y:100,runs:[{text:'Unit 9'}],branchEnabled:true},
+        {id:'entropy',x:350,y:100,runs:[{text:'Entropy'}],branchParent:'unit'},
+        {id:'description',x:670,y:100,width:350,height:300,shape:'rounded',bg:'#fff',runs:[{text:'Existing definition'}],branchParent:'entropy'},
+        {id:'length',x:350,y:180,width:150,runs:[{text:'Message length'}],branchParent:'unit'},
+        {id:'lower',x:350,y:500,runs:[{text:'Next topic'}],branchParent:'unit'},
+        {id:'lower-detail',x:670,y:500,width:300,height:80,shape:'rounded',bg:'#fff',runs:[{text:'Existing lower branch'}],branchParent:'lower'},
+      ]) {
+        const map=new MapType()
+        for (const [key,item] of Object.entries({type:'text',fontSize:24,fontFamily:'Arial',align:'left',authorId:'test',...value}))map.set(key,item)
+        objects.set(value.id,map); doc.getArray('order').push([value.id])
+      }
+    })
+  })
+  const positions=()=>frame.evaluate(()=>{
+    const {canvas,doc}=window.__komuboard, objects=doc.getMap('objects')
+    return {length:objects.get('length').get('y'),lower:objects.get('lower').get('y'),definition:objects.get('description').get('y'),draft:canvas.textLayer.branches.draft}
+  })
+  const before=await positions()
+  const open=async()=>{
+    await page.locator('iframe').first().focus()
+    await frame.evaluate(()=>window.__komuboard.canvas.selectById('length'))
+    await frame.locator('body').press('Tab')
+    await expect(frame.locator('.komu-text-editor')).toBeVisible()
+  }
+  await open()
+  await expect.poll(async()=>(await positions()).length).toBeGreaterThan(before.length)
+  let state=await positions()
+  assert.ok(state.draft.rect.y>=state.definition+300+16)
+  await frame.locator('.komu-text-editor').press('Escape')
+  await expect.poll(async()=>(await positions()).length).toBe(before.length)
+  assert.equal((await positions()).lower,before.lower)
+  await open()
+  const editor=frame.locator('.komu-text-editor')
+  await editor.fill(Array.from({length:8},(_,i)=>'New detail '+i).join('\n'))
+  await expect(editor).toBeFocused()
+  await expect.poll(async()=>(await positions()).lower).toBeGreaterThan(before.lower)
+  state=await positions()
+  assert.ok(state.lower>=state.draft.rect.y+state.draft.rect.height+16)
+  assert.equal(state.definition,before.definition)
+  const arranged=await frame.evaluate(()=>JSON.stringify(window.__komuboard.doc.getMap('objects').toJSON()))
+  await frame.evaluate(()=>window.__komuboard.canvas.restoreStudyView({x:0,y:0,zoom:.5}))
+  await frame.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+  assert.equal(await frame.evaluate(()=>JSON.stringify(window.__komuboard.doc.getMap('objects').toJSON())),arranged)
+  await editor.press('Control+Enter')
+  await expect(editor).toHaveCount(0)
+  const child=await frame.evaluate(()=>[...window.__komuboard.doc.getMap('objects').values()].find(map=>map.get('branchParent')==='length')?.toJSON())
+  assert.ok(child); assert.ok(child.y>=before.definition+300+16)
+  for (let cycle=0;cycle<2;cycle++) {
+    await frame.evaluate(()=>window.__komuboard.canvas.textLayer.toggleBranch('length'))
+    await expect.poll(async()=>(await positions()).length).toBe(before.length)
+    await frame.evaluate(()=>window.__komuboard.canvas.textLayer.toggleBranch('length'))
+    await expect.poll(()=>frame.evaluate(id=>window.__komuboard.doc.getMap('objects').get(id).get('y'),child.id)).toBe(child.y)
+  }
+  assert.deepEqual(errors,[])
+})
+
+test('mixed groups navigate with all four arrows and show only their outer frame', { timeout: 60000 }, async t => {
+  const browser = await chromium.launch({channel:process.env.CI?undefined:'chrome'}); t.after(()=>browser.close())
+  const context = await browser.newContext({viewport:{width:1440,height:1000}}); await fixture(context)
+  const page = await context.newPage(); await page.goto(origin+'/study-fixture?board=mixed-group-navigation'); await loaded(page)
+  const frame = engine(page)
+  await frame.evaluate(()=>{
+    const {doc,canvas} = window.__komuboard, objects = doc.getMap('objects'), MapType = objects.constructor
+    canvas.setTool('select'); canvas.restoreStudyView({x:0,y:0,zoom:1})
+    for (const item of [
+      {id:'tree',x:100,y:150,runs:[{text:'Tree'}],branchEnabled:true},
+      {id:'g-label',x:400,y:150,runs:[{text:'Calculate entropy'}],branchParent:'tree',groupId:'mixed'},
+      {id:'g-ink',type:'stroke',points:[650,160,700,160,690,150,700,160,690,170],color:'#8b5cf6',width:5,style:'solid',opacity:1,groupId:'mixed'},
+      {id:'child',x:900,y:150,runs:[{text:'Formula detail'}],branchParent:'g-label'},
+      {id:'sibling',x:400,y:400,runs:[{text:'Next row'}],branchParent:'tree'},
+    ]) {
+      const map = new MapType()
+      for (const [key,value] of Object.entries({type:'text',fontSize:24,fontFamily:'Arial',align:'left',authorId:'test',...item})) map.set(key,value)
+      objects.set(item.id,map); doc.getArray('order').push([item.id])
+    }
+    canvas.selectById('tree')
+  })
+  const selection = () => frame.evaluate(()=>window.__komuboard.canvas.textLayer.selectedIds().sort())
+  await expect.poll(()=>frame.evaluate(()=>window.__komuboard.canvas.textLayer.branches.index.children.get('tree'))).toContain('g-ink')
+  await frame.locator('.komu-text[data-id="tree"]').click({force:true})
+  await frame.locator('body').press('ArrowRight')
+  await expect.poll(selection).toEqual(['g-ink','g-label'])
+  await expect(frame.locator('.komu-group-box.is-group')).toBeVisible()
+  await expect(frame.locator('.komu-group-ungroup')).toHaveCount(0)
+  assert.equal(await frame.locator('[data-id="g-label"]').evaluate(el=>getComputedStyle(el).boxShadow),'none')
+  await frame.locator('body').press('ArrowRight'); await expect.poll(selection).toEqual(['child'])
+  await frame.locator('body').press('ArrowLeft'); await expect.poll(selection).toEqual(['g-ink','g-label'])
+  await frame.locator('body').press('ArrowDown'); await expect.poll(selection).toEqual(['sibling'])
+  await frame.locator('body').press('ArrowUp'); await expect.poll(selection).toEqual(['g-ink','g-label'])
+  await frame.locator('body').press('ArrowLeft'); await expect.poll(selection).toEqual(['tree'])
+  await expect(frame.locator('[data-id="g-label"]')).toHaveCount(0)
+  await frame.locator('body').press('ArrowRight'); await expect.poll(selection).toEqual(['g-ink','g-label'])
+  await expect(frame.locator('[data-id="g-label"]')).toBeVisible()
+  await frame.locator('body').press('Control+Shift+g')
+  await expect.poll(()=>frame.evaluate(()=>window.__komuboard.doc.getMap('objects').get('g-label').get('groupId')??null)).toBeNull()
+})
+
 test('study controls group and center images, attach the group to a tree and keep dragging across the dock', { timeout: 90000 }, async t => {
   const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await fixture(context)
@@ -1712,7 +1819,7 @@ test('study typing keeps focus and caret across document updates', { timeout: 60
   assert.deepEqual(errors, [])
 })
 
-test('Study outline branches keep editor focus, independent rows and folded state through checkpoints', { timeout: 60000 }, async t => {
+test('Study outline branches keep editor focus, multiline text and folded state through checkpoints', { timeout: 60000 }, async t => {
   const { page, errors } = await pageRegression(t, 'outline-branches')
   await page.goto(origin + '/study-fixture?board=outline-branches'); await loaded(page)
   let frame = engine(page)
@@ -1733,7 +1840,8 @@ test('Study outline branches keep editor focus, independent rows and folded stat
   await page.keyboard.press('Control+Enter')
   const rows = await frame.evaluate(id => [...window.__komuboard.doc.getMap('objects').values()]
     .filter(map => map.get('branchParent') === id).map(map => map.get('id')), parent)
-  assert.equal(rows.length, 3)
+  assert.equal(rows.length, 1)
+  assert.equal(await frame.evaluate(id=>window.__komuboard.doc.getMap('objects').get(id).get('runs').map(run=>run.text).join(''),rows[0]),'Unidad 1: Probabilidad\nUnidad 2: Variables aleatorias\nUnidad 3: Características')
   for (const id of rows) await expect(frame.locator(`[data-branch-toggle="${id}"]`)).toHaveCount(0)
   await frame.locator(`[data-branch-toggle="${parent}"]`).click()
   for (const id of rows) await expect(frame.locator(`.komu-text[data-id="${id}"]`)).toHaveCount(0)

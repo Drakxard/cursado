@@ -29,7 +29,6 @@ export type BoardWindow = {
       hasSelection(): boolean;
       remoteSelectionCount(): number;
       remoteSelectionRectX(): number | null;
-      remoteGroupLabelCount(): number;
       remoteDrawCount(): number;
       transformerAnchorPos(name: string): { x: number; y: number } | null;
       nodeContentRect(id: string): { x: number; y: number; width: number; height: number } | null;
