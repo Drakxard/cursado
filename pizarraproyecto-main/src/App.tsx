@@ -199,7 +199,7 @@ type RemoteLiveStroke = {stroke:Stroke;done:boolean;updated:number}
 // TRAZOS_Y_PRESENCIA_V2
 type SaveStatus = 'loading' | 'saved' | 'pending' | 'error' | 'local' | 'copy'
 type Camera = { x: number; y: number; zoom: number }
-type EditingText = { id: string; x: number; y: number; value: string; color: string; fontSize: number }
+type EditingText = { id: string; x: number; y: number; value: string; color: string; fontSize: number; attachment?:true }
 
 // Los videos son referencias a YouTube, no archivos descargados ni HTML arbitrario.
 type YouTubeItem = { id: string; videoId: string; x: number; y: number; width: number; height: number; start?: number; end?: number; groupId?:string; zIndex?:number }
@@ -779,6 +779,8 @@ function InlineTableEditor({ table, camera, anchorRef, onChange, onCellChange, o
 function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const pdfPointer = useRef<{pointerId:number;id:string;x:number;y:number;moved:boolean;transform:Transform}|null>(null)
+  const attachmentRenameTimer = useRef<ReturnType<typeof setTimeout>|null>(null)
+  useEffect(()=>()=>{if(attachmentRenameTimer.current)clearTimeout(attachmentRenameTimer.current)},[])
   const nativePdfTap = useRef<{pointerId:number;id:string;x:number;y:number} | null>(null)
   const sceneRef = useRef<HTMLDivElement>(null)
   const contentCanvasesRef = useRef(new Map<number,HTMLCanvasElement>())
@@ -1688,7 +1690,7 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
     let renderIndex=0
     for(const item of visibleMedia){
       if(item.kind==='file'){
-        renderables.push({z:(item as GroupedItem).zIndex??-300000,index:renderIndex++,bounds:rotatedRect(item,item.rotation),paint:surface=>paintFileAttachment(surface,item)})
+        renderables.push({z:(item as GroupedItem).zIndex??-300000,index:renderIndex++,bounds:rotatedRect(item,item.rotation),paint:surface=>paintFileAttachment(surface,item,editingRef.current?.attachment&&editingRef.current.id===item.id)})
         continue
       }
       if(item.kind==='audio'){
@@ -2766,6 +2768,12 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
   function commitText() {
     const current = editingRef.current
     if (!current) return
+    if(current.attachment){
+      const item=mediaRef.current.find(item=>item.id===current.id&&item.kind==='file')
+      const name=current.value.trim()
+      if(item&&name&&name!==item.name){rememberChange();item.name=name;scheduleSave()}
+      setEditor(null);redraw();return
+    }
     const index = textsRef.current.findIndex(item => item.id === current.id)
     if (current.value.trim()) {
       const previous = index >= 0 ? textsRef.current[index] : null
@@ -3189,6 +3197,7 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
   },[])
 
   function pointerDown(e: ReactPointerEvent<HTMLCanvasElement>) {
+    if(attachmentRenameTimer.current){clearTimeout(attachmentRenameTimer.current);attachmentRenameTimer.current=null}
     cancelReviewHold()
     if(!nativeBoardMode()&&loadedRef.current&&tool==='select'&&e.button===0&&!e.ctrlKey&&!e.metaKey&&!reviewPlacementRef.current){
       const hit=hitSelectionAt(toWorld(e.clientX,e.clientY))
@@ -3235,8 +3244,9 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
       const hit = hitSelectionAt(toWorld(e.clientX,e.clientY))
       const shortcut = hit?.kind==='shape' ? shapesRef.current.find(shape=>shape.id===hit.id&&(shape.visualType==='pdf-shortcut'||shape.visualType==='board-shortcut'||shape.visualType==='important-countdown'||shape.visualType==='sticky')) : null
       const editableText=hit?.kind==='text'&&tool!=='text'?textsRef.current.find(item=>item.id===hit.id):null
-      const interactive=shortcut??editableText
-      if(interactive&&(editableText||shortcut?.pdfReference||shortcut?.boardReference||shortcut?.importantTaskId||shortcut?.visualType==='sticky')) {
+      const attachment=hit?.kind==='media'&&tool!=='connector'?mediaRef.current.find(item=>item.id===hit.id&&item.kind==='file'):null
+      const interactive=shortcut??editableText??attachment
+      if(interactive&&(attachment||editableText||shortcut?.pdfReference||shortcut?.boardReference||shortcut?.importantTaskId||shortcut?.visualType==='sticky')) {
         e.preventDefault();finishPendingPen();if(editingRef.current)commitText()
         setTool('select')
         if(!groupRef.current.some(item=>item.kind===hit!.kind&&item.id===interactive.id))selectElement(hit!)
@@ -3535,7 +3545,26 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
       pdfPointer.current=null
       if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId)
       if(pdf.moved)scheduleSave()
-      else if(pdf.transform.group.length===1){const shape=shapesRef.current.find(shape=>shape.id===pdf.id),reference=shape?.pdfReference;if(reference){lastPinnedPdfRef.current={boardId:getActiveBoardId(),id:pdf.id};materialLibrary.openReader(reference,!!shape?.pdfPinned)}else if(shape?.importantTaskId)materialLibrary.openCalendar(shape.importantTaskId);else if(shape?.boardReference)void followBoardLink(shape.boardReference.boardId,false,shape.boardReference)}
+      else if(pdf.transform.group.length===1){
+        const item=mediaRef.current.find(item=>item.id===pdf.id&&item.kind==='file')
+        if(!item){const shape=shapesRef.current.find(shape=>shape.id===pdf.id),reference=shape?.pdfReference;if(reference){lastPinnedPdfRef.current={boardId:getActiveBoardId(),id:pdf.id};materialLibrary.openReader(reference,!!shape?.pdfPinned)}else if(shape?.importantTaskId)materialLibrary.openCalendar(shape.importantTaskId);else if(shape?.boardReference)void followBoardLink(shape.boardReference.boardId,false,shape.boardReference)}
+        if(item){
+          const point=toWorld(e.clientX,e.clientY),angle=-(item.rotation??0)
+          const dx=point.x-item.x-item.width/2,dy=point.y-item.y-item.height/2
+          const x=(dx*Math.cos(angle)-dy*Math.sin(angle)+item.width/2)*280/item.width
+          const y=(dx*Math.sin(angle)+dy*Math.cos(angle)+item.height/2)*76/item.height
+          if(x>=50&&x<=266&&y>=8&&y<=40){
+            const boardId=getActiveBoardId()
+            attachmentRenameTimer.current=setTimeout(()=>{
+              attachmentRenameTimer.current=null
+              if(boardId!==getActiveBoardId()||!mediaRef.current.includes(item))return
+              setEditor({id:item.id,attachment:true,x:item.x+50*item.width/280,y:item.y+11*item.height/76,value:item.name,color:'#1e3a8a',fontSize:15*item.height/76})
+              redraw()
+            },350)
+          }
+        }
+      }
+
       return
     }
     if(cartesianDragRef.current&&e.pointerId===pointerRef.current){moveCartesianResize(toWorld(e.clientX,e.clientY));finishCartesianResize();return}
@@ -3558,13 +3587,7 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
       shapesRef.current.push(normalized)
       activeShape.current=null
       shapeOriginRef.current=null
-      // La herramienta conserva la forma activa para poder repetirla sin volver al menú.
-      groupRef.current=[]
-      selectedRef.current=null
-      setSelection(null)
-      if(isConnector(normalized)) {
-        setTool('select');selectElement({kind:'shape',id:normalized.id})
-      }
+      setTool('select');selectElement({kind:'shape',id:normalized.id})
       scheduleSave()
     }
     commitActiveStroke()
@@ -4094,6 +4117,7 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
   }
 
   function onCanvasDoubleClick(e:ReactMouseEvent<HTMLCanvasElement>) {
+    if(attachmentRenameTimer.current){clearTimeout(attachmentRenameTimer.current);attachmentRenameTimer.current=null}
     const point=toWorld(e.clientX,e.clientY)
     if(nativeBoardMode()||!loadedRef.current||selectionPicking)return
     const hit=hitSelectionAt(point)
@@ -6068,6 +6092,7 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
           ref={editorRef}
           autoFocus
           className="text-editor"
+          aria-label={editing.attachment?'Nombre del archivo':'Texto'}
           value={editing.value}
           spellCheck={false}
           wrap="off"
@@ -6084,7 +6109,7 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
           onKeyDown={e => {
             if (e.nativeEvent.isComposing) return
             if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); commitText(); canvasRef.current?.focus({preventScroll:true}) }
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commitText() }
+            if (e.key === 'Enter' && (editing.attachment || e.ctrlKey || e.metaKey)) { e.preventDefault(); commitText() }
           }}
         />
       )}

@@ -1,7 +1,7 @@
 import type { MediaItem } from './storage/database'
 
 /** File cards participate in the same geometry, connectors and exports as media. */
-export function paintFileAttachment(ctx:CanvasRenderingContext2D,item:MediaItem & {rotation?:number}) {
+export function paintFileAttachment(ctx:CanvasRenderingContext2D,item:MediaItem & {rotation?:number},editingName=false) {
   ctx.save()
   ctx.translate(item.x+item.width/2,item.y+item.height/2)
   ctx.rotate(item.rotation??0)
@@ -14,7 +14,7 @@ export function paintFileAttachment(ctx:CanvasRenderingContext2D,item:MediaItem 
   ctx.fillStyle='#1e3a8a';ctx.font='600 15px system-ui'
   let label=item.name
   while(label.length>1&&ctx.measureText(label).width>212)label=label.slice(0,-2)+'…'
-  ctx.fillText(label,50,31)
+  if(!editingName)ctx.fillText(label,50,31)
   ctx.font='12px system-ui';ctx.fillText('Doble clic para descargar',50,53)
   ctx.restore();ctx.restore()
 }
