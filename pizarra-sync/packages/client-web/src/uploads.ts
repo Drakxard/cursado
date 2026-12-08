@@ -1,7 +1,7 @@
 // Client helpers for uploaded images. Bytes live in R2 (served by the worker); the Yjs doc holds only
 // the R2 key, which we resolve to a serve URL here — keyed off the same worker host the realtime
 // connection uses, so it works in dev (separate vite + worker origins) and prod alike.
-import { MAX_UPLOAD_BYTES, UPLOAD_IMAGE_TYPES, UPLOAD_IMAGE_EXT } from "@komuboard/shared";
+import { MAX_UPLOAD_BYTES, MAX_ATTACHMENT_BYTES, UPLOAD_IMAGE_TYPES, UPLOAD_IMAGE_EXT } from "@komuboard/shared";
 import { createUploadQueue } from './upload-queue';
 
 import { t } from "./i18n";
@@ -125,4 +125,17 @@ export async function uploadImage(file: File, options: { reuseExisting?: boolean
   const { key } = (await res.json()) as { key?: string };
   if (!key) throw new UploadError(t("toast.uploadFailed"));
   return { key, width, height };
+}
+
+
+/** Store arbitrary bytes without image decoding or re-encoding. */
+export async function uploadAttachment(file: Blob, onWait?: (ms: number) => void): Promise<string> {
+  if (file.size > MAX_ATTACHMENT_BYTES) throw new UploadError('El archivo supera 25 MB.')
+  const response = await queuedUpload(uploadUrl(), {
+    method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+  }, onWait)
+  if (!response.ok) throw new UploadError(`No se pudo subir el archivo (HTTP ${response.status}).`, response.status, response.status === 429 || response.status >= 500)
+  const { key } = await response.json() as { key?: string }
+  if (!key || !/^[a-f0-9]{64}\.file$/.test(key)) throw new UploadError('Respuesta de archivo inválida.')
+  return key
 }

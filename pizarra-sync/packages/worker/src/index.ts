@@ -1,5 +1,5 @@
 import { routePartykitRequest } from "partyserver";
-import { MAX_UPLOAD_BYTES, UPLOAD_IMAGE_EXT } from "@komuboard/shared";
+import { MAX_UPLOAD_BYTES, MAX_ATTACHMENT_BYTES, UPLOAD_IMAGE_EXT } from "@komuboard/shared";
 import { Board } from "./board";
 import { sniffImage } from "./image-sniff";
 import { studyPdf } from './study-pdf';
@@ -64,17 +64,31 @@ async function handleUpload(request: Request, env: Env): Promise<Response> {
   // Fast pre-filter on the declared type (a friendlier error), but it is NOT trusted for what we
   // store — the authoritative content-type comes from the real magic bytes below.
   const declared = (request.headers.get("content-type") ?? "").split(";")[0]?.trim() ?? "";
-  if (!UPLOAD_IMAGE_EXT[declared])
+  const attachment = declared === "application/octet-stream";
+  if (!attachment && !UPLOAD_IMAGE_EXT[declared])
     return Response.json({ error: "unsupported image type" }, { status: 415, headers: CORS });
 
-  const bytes = await request.arrayBuffer();
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_UPLOAD_BYTES) {
+  const limit = attachment ? MAX_ATTACHMENT_BYTES : MAX_UPLOAD_BYTES;
+  // Bound actual bytes as well as Content-Length, including chunked requests.
+  const reader = request.body?.getReader(), chunks: Uint8Array[] = [];
+  let size = 0;
+  if (reader) while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) { await reader.cancel(); return Response.json({ error: "file too large" }, { status: 413, headers: CORS }); }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  if ((!attachment && bytes.byteLength === 0) || bytes.byteLength > limit) {
     return Response.json({ error: "image too large or empty" }, { status: 413, headers: CORS });
   }
 
   // Sniff the REAL type from the bytes and store/serve THAT — a non-image (e.g. HTML) labelled
   // image/png can't sneak through to be MIME-sniffed into script on the serving origin.
-  const sniffed = sniffImage(new Uint8Array(bytes, 0, Math.min(bytes.byteLength, 16)));
+  const sniffed = attachment ? { ext: "file", type: "application/octet-stream" } : sniffImage(bytes.subarray(0, 16));
   if (!sniffed)
     return Response.json({ error: "not a valid image" }, { status: 415, headers: CORS });
 
@@ -96,6 +110,10 @@ async function handleServe(key: string, env: Env): Promise<Response> {
   obj.writeHttpMetadata(headers);
   headers.set("Cache-Control", IMMUTABLE);
   headers.set("ETag", obj.httpEtag);
+  if (key.endsWith(".file")) {
+    headers.set("Content-Type", "application/octet-stream");
+    headers.set("Content-Disposition", "attachment");
+  }
   headers.set("X-Content-Type-Options", "nosniff"); // never let the browser re-sniff a stored image
   // Allow cross-origin reads so a board export can rasterize these images without tainting the canvas
   // (the deployed client is a different origin than the worker). The images are public anyway.

@@ -399,12 +399,13 @@ test('tree nodes retain independent PDF source positions and restore them before
   const open = async id => { await engine(page).evaluate(id => window.__komuboard.canvas.selectById(id), id); await engine(page).locator('body').press('<') }
   const pdf = page.getByTitle('Lector de PDF de la pizarra')
   await engine(page).evaluate(id => window.__komuboard.canvas.selectById(id),pdfId)
-  await engine(page).locator(`[data-study="pdf"][data-id="${pdfId}"] a`).click({force:true})
+  await engine(page).locator(`[data-study="pdf"][data-id="${pdfId}"] a`).dblclick({force:true})
   await expect(pdf).toBeVisible()
   const reader = page.frames().find(frame => frame.url().includes('mode=reader'))
   await expect.poll(() => reader.evaluate(() => window.context.nodeId)).toBe(pdfId)
   assert.equal(await reader.evaluate(() => window.context.canPin),true)
   await reader.locator('body').press('<')
+  await expect(pdf).not.toBeVisible()
   await engine(page).evaluate(() => window.__komuboard.canvas.textLayer.beginEdit('topic-a'))
   const topicEditor = engine(page).locator('.komu-text-editor [contenteditable=true],.komu-text-editor[contenteditable=true]')
   await topicEditor.fill('Tema editado ')
@@ -561,7 +562,7 @@ test('Study integration: review by type, retained PDF, imports, links, two-clien
   await expect(page.getByRole('navigation', { name: 'PDF fijado' })).toHaveCount(0)
   assert.equal(await engine(page).locator('komu-tool-dock button').last().getAttribute('aria-label'), 'Agregar a la pizarra')
   await expect(engine(page).getByRole('button', { name: 'Agregar a la pizarra', exact: true })).toHaveCount(1)
-  await card.locator('a').click({ force: true })
+  await card.locator('a').dblclick({ force: true })
   const pdf = page.getByTitle('Lector de PDF de la pizarra'); await expect(pdf).toBeVisible()
   const reader = page.frames().find(frame => frame.url().includes('mode=reader'))
   await reader.evaluate(() => { window.retentionSentinel = 'retained' })
@@ -600,8 +601,10 @@ test('Study integration: review by type, retained PDF, imports, links, two-clien
   await popup.close()
 
   await page.locator('input[type=file]').setInputFiles([{ name: 'datos.csv', mimeType: 'text/csv', buffer: Buffer.from('Nombre;Cantidad\nEjemplo;=1+2') }, { name: 'dibujo.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="20" height="10" fill="red"/></svg>') }])
-  await expect.poll(() => engine(peer).evaluate(() => [...window.__komuboard.doc.getMap('objects').values()].filter(map => map.get('study')?.kind === 'table').length)).toBe(1)
+  await expect.poll(() => engine(peer).evaluate(() => [...window.__komuboard.doc.getMap('objects').values()].filter(map => map.get('study')?.kind === 'file').length)).toBe(1)
   await expect.poll(() => engine(peer).evaluate(() => [...window.__komuboard.doc.getMap('objects').values()].filter(map => map.get('type') === 'image').length)).toBe(1)
+  await engine(page).getByRole('button', { name: 'Agregar a la pizarra' }).click()
+  await page.getByRole('button', { name: 'Tabla', exact: true }).click()
   await engine(page).getByRole('button', { name: 'Editar tabla', exact: true }).click()
   await page.getByRole('textbox', { name: 'Fórmula o valor de A1', exact: true }).fill('Editado')
   await page.getByRole('textbox', { name: 'Fórmula o valor de A1', exact: true }).press('Enter')
@@ -609,7 +612,7 @@ test('Study integration: review by type, retained PDF, imports, links, two-clien
   await expect.poll(() => engine(peer).evaluate(() => [...window.__komuboard.doc.getMap('objects').values()].find(map => map.get('study')?.kind === 'table').get('study').table.cells[0][0].input)).toBe('Editado')
   await page.locator('input[type=file]').setInputFiles([{ name: 'pagina.pdf', mimeType: 'application/pdf', buffer: onePagePdf() }, { name: 'hoja.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from('service-fixture') }])
   await expect.poll(() => engine(peer).evaluate(() => [...window.__komuboard.doc.getMap('objects').values()].filter(map => map.get('type') === 'image').length), { timeout: 20000 }).toBe(2)
-  await expect.poll(() => engine(peer).evaluate(() => [...window.__komuboard.doc.getMap('objects').values()].filter(map => map.get('study')?.kind === 'table').length)).toBe(2)
+  await expect.poll(() => engine(peer).evaluate(() => [...window.__komuboard.doc.getMap('objects').values()].filter(map => map.get('study')?.kind === 'file').length)).toBe(2)
   await engine(page).evaluate(() => {
     const transfer = new DataTransfer(); transfer.setData('application/x-cursado-important', JSON.stringify({ taskId: 'task' }))
     document.getElementById('board').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: transfer, clientX: 600, clientY: 600 }))
@@ -810,7 +813,7 @@ test('shortcut typography keeps its line breaks and proportions across zoom leve
   })
 })
 
-test('PDF names open on one click and restore their destination after native text editing', { timeout: 60000 }, async t => {
+test('PDF names edit on one click, open on double click and retain their destination', { timeout: 60000 }, async t => {
   const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
   const context = await browser.newContext(); await fixture(context)
   const page = await context.newPage()
@@ -856,7 +859,7 @@ test('PDF names open on one click and restore their destination after native tex
   await expect(engine(page).locator('.komu-text-editor')).toHaveCount(0)
   await expect(card().locator('a')).toHaveText('Mi resumen de ecuaciones')
   await expect(card().locator('a')).toHaveAttribute('href', originalHref)
-  await card().locator('a').click({ force: true })
+  await card().locator('a').dblclick({ force: true })
   await expect(page.getByTitle('Lector de PDF de la pizarra')).toBeVisible()
   const reader = page.frames().find(frame => frame.url().includes('mode=reader'))
   assert.equal(await reader.evaluate(() => window.reference.materialId), 1)
@@ -1348,9 +1351,9 @@ test('a mixed file batch imports later PDFs and releases the importer after repo
     {name:'after.pdf',mimeType:'application/pdf',buffer:onePagePdf()},
   ])
   await expect.poll(() => engine(page).evaluate(() => [...window.__komuboard.doc.getMap('objects').values()].filter(map=>map.get('type')==='image').length),{timeout:30000}).toBe(2)
-  await expect(page.getByText(/unsupported\.txt[\s\S]*broken\.pdf/)).toBeVisible()
+  await expect(page.getByText(/broken\.pdf:/)).toBeVisible()
   await page.locator('input[type=file]').setInputFiles({name:'next.csv',mimeType:'text/csv',buffer:Buffer.from('a,b\n1,2')})
-  await expect.poll(() => engine(page).evaluate(() => [...window.__komuboard.doc.getMap('objects').values()].filter(map=>map.get('study')?.kind==='table').length)).toBe(1)
+  await expect.poll(() => engine(page).evaluate(() => [...window.__komuboard.doc.getMap('objects').values()].filter(map=>map.get('study')?.kind==='file').length)).toBe(2)
 })
 
 test('failed migration has one compact notice and retries uploads without losing successes; 429 recovers automatically', { timeout: 60000 }, async t => {
@@ -2056,4 +2059,132 @@ test('Study spelling uses browser corrections and preserves formatting and undo'
   await expect(editor).toHaveCount(0)
   assert.equal(await frame.evaluate(() => CSS.highlights.has('study-spelling')), false)
   assert.deepEqual(errors, [])
+})
+
+
+test('PDF and board access cards rename with one click and open with two while remaining tree nodes', { timeout: 90000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await fixture(context)
+  const page = await context.newPage(); await page.goto(origin + '/study-fixture?board=access-cards'); await loaded(page)
+  const frame = engine(page)
+  await frame.evaluate(() => {
+    const { doc, canvas } = window.__komuboard, objects = doc.getMap('objects'), MapType = objects.constructor
+    canvas.setTool('select'); canvas.restoreStudyView({ x:0, y:0, zoom:1 })
+    for (const value of [
+      { id:'access-root', x:100, y:180, runs:[{text:'Materiales'}], branchEnabled:true },
+      { id:'access-existing', x:800, y:200, runs:[{text:'Tema existente'}], branchParent:'access-root' },
+      { id:'access-pdf', x:450, y:300, width:320, height:62, shape:'rounded', runs:[{text:'Original PDF'}], study:{kind:'pdf', reference:{materialId:1,subjectId:'subject',fileName:'Uno.pdf',workspaceFileId:'workspace://teoria/uno.pdf'}} },
+      { id:'access-board', x:450, y:450, width:320, height:62, shape:'rounded', runs:[{text:'Original pizarra'}], study:{kind:'board', reference:{boardId:'target',name:'Destino'}} },
+    ]) {
+      const map = new MapType()
+      for (const [key, item] of Object.entries({ type:'text',fontSize:18,fontFamily:'Arial',align:'left',authorId:'test', ...value })) map.set(key,item)
+      objects.set(value.id,map); doc.getArray('order').push([value.id])
+    }
+  })
+  for (const kind of ['pdf','board']) {
+    const id = 'access-'+kind, card = frame.locator(`.komu-text[data-id="${id}"]:not(.komu-text-editor)`)
+    const box = await card.boundingBox()
+    await page.mouse.click(box.x+box.width/2,box.y+box.height/2)
+    const editor = frame.locator('.komu-text-editor [contenteditable=true]')
+    await expect(editor).toBeVisible()
+    await expect(page.getByTitle('Lector de PDF de la pizarra')).not.toBeVisible()
+    await editor.fill('Mi acceso '+kind); await editor.press('Escape')
+    await expect(card).toHaveText('Mi acceso '+kind)
+    const from = await card.boundingBox()
+    const destination = await frame.evaluate(() => {
+      const {canvas} = window.__komuboard, area = canvas.textLayer.branches.area('access-root'), view = canvas.worldViewport(), rect = document.getElementById('board').getBoundingClientRect()
+      return { x:rect.x+(area.x+area.width/2-view.x)/view.width*rect.width, y:rect.y+(area.y+area.height*.8-view.y)/view.height*rect.height }
+    })
+    await page.mouse.move(from.x+25,from.y+25); await page.mouse.down()
+    await page.mouse.move(destination.x-from.width/2+25,destination.y-from.height/2+25,{steps:12}); await page.mouse.up()
+    await expect.poll(() => frame.evaluate(id => window.__komuboard.canvas.textLayer.branches.index.parents.get(id),id)).toBe('access-root')
+    await expect(editor).toHaveCount(0)
+    const moved = await card.boundingBox()
+    assert.equal(await frame.evaluate(({x,y}) => window.__komuboard.canvas.studyHitAt(x,y),{x:moved.x+10,y:moved.y+10}), id)
+    await page.mouse.dblclick(moved.x+10,moved.y+10)
+    if (kind === 'pdf') {
+      await expect(page.getByTitle('Lector de PDF de la pizarra')).toBeVisible()
+      await page.frames().find(frame => frame.url().includes('mode=reader')).locator('body').press('Escape')
+      await expect(page.getByTitle('Lector de PDF de la pizarra')).not.toBeVisible()
+      await expect(editor).toHaveCount(0)
+    } else {
+      await loaded(page,'target')
+      await page.getByRole('button',{name:'Volver a la pizarra anterior',exact:true}).click()
+      await loaded(page,'access-cards')
+      await expect(engine(page).locator('[data-id="access-board"][data-study="board"]')).toHaveText('Mi acceso board')
+    }
+  }
+  const nodes = await engine(page).evaluate(() => ['access-pdf','access-board'].map(id => window.__komuboard.doc.getMap('objects').get(id).toJSON()))
+  assert.deepEqual(await engine(page).evaluate(() => ['access-pdf','access-board'].map(id => window.__komuboard.canvas.textLayer.branches.index.parents.get(id))), ['access-root','access-root'])
+  assert.equal(nodes[0].study.reference.materialId,1); assert.equal(nodes[1].study.reference.boardId,'target')
+})
+
+test('arbitrary attachments rename on one click, download original bytes on double click and survive reopening', { timeout: 90000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await fixture(context)
+  const page = await context.newPage(); await page.goto(origin + '/study-fixture?board=attachments'); await loaded(page)
+  const bytes = Buffer.alloc(600 * 1024, 255); bytes.set([0, 1, 2, 13, 10])
+  const names = ['plan.xls', 'plan.xlsx', 'datos.csv', 'archivo.zip', 'programa.exe', 'sin-extension', 'foto.bmp', 'audio.mp3']
+  assert.equal(await page.locator('input[type=file]').getAttribute('accept'), null)
+  await page.locator('input[type=file]').setInputFiles(names.map(name => ({ name, mimeType: name.endsWith('.bmp') ? 'image/bmp' : 'application/octet-stream', buffer: bytes })))
+  const frame = engine(page)
+  const files = () => frame.evaluate(() => [...window.__komuboard.doc.getMap('objects').values()].filter(map => map.get('study')?.kind === 'file').map(map => map.toJSON()))
+  await expect.poll(async () => (await files()).length).toBe(names.length)
+  assert.ok((await files()).every(item => /^[a-f0-9]{64}\.file$/.test(item.study.key)))
+  const id = (await files())[0].id
+  const originalKey = (await files())[0].study.key
+  const peer = await context.newPage(); await peer.goto(origin + '/study-fixture?board=attachments'); await loaded(peer)
+  await expect.poll(() => engine(peer).evaluate(() => [...window.__komuboard.doc.getMap('objects').values()].filter(map => map.get('study')?.kind === 'file').length)).toBe(names.length)
+  await peer.close()
+  await frame.evaluate(id => {
+    const { doc, canvas } = window.__komuboard
+    canvas.setTool('select'); canvas.restoreStudyView({ x: 0, y: 0, zoom: 1 })
+    const map = doc.getMap('objects').get(id); map.set('x', 300); map.set('y', 300)
+  }, id)
+  const card = frame.locator(`[data-study=file][data-id="${id}"]`)
+  const box = await card.boundingBox()
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  const editor = frame.locator('.komu-text-editor [contenteditable=true]')
+  await expect(editor).toBeVisible()
+  await editor.fill('Renombrado.xls')
+  await editor.press('Control+Enter')
+  // The engine commits text on blur.
+  await page.mouse.click(1000, 150)
+  await expect.poll(async () => (await files()).find(item => item.id === id).runs.map(run => run.text).join('')).toBe('Renombrado.xls')
+  const pending = page.waitForEvent('download')
+  await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2)
+  const download = await pending
+  assert.equal(download.suggestedFilename(), 'Renombrado.xls')
+  assert.deepEqual(await readFile(await download.path()), bytes)
+  await expect(editor).toHaveCount(0)
+  await frame.evaluate(() => {
+    const { doc } = window.__komuboard, objects = doc.getMap('objects'), MapType = objects.constructor, root = new MapType()
+    for (const [key, value] of Object.entries({ id:'file-tree', type:'text', x:100, y:180, runs:[{text:'Materiales'}], fontSize:24, fontFamily:'Arial', align:'left', authorId:'test', branchEnabled:true })) root.set(key,value)
+    objects.set('file-tree',root); doc.getArray('order').push(['file-tree'])
+    const child = new MapType()
+    for (const [key,value] of Object.entries({ id:'existing-file-branch', type:'text', x:800, y:200, runs:[{text:'Tema existente'}], fontSize:24, fontFamily:'Arial', align:'left', authorId:'test', branchParent:'file-tree' })) child.set(key,value)
+    objects.set('existing-file-branch',child); doc.getArray('order').push(['existing-file-branch'])
+  })
+  const destination = await frame.evaluate(() => {
+    const {canvas} = window.__komuboard, area = canvas.textLayer.branches.area('file-tree'), view = canvas.worldViewport(), rect = document.getElementById('board').getBoundingClientRect()
+    return { x:rect.x+(area.x+area.width/2-view.x)/view.width*rect.width, y:rect.y+(area.y+area.height/2-view.y)/view.height*rect.height }
+  })
+  const from = await card.boundingBox()
+  await page.mouse.move(from.x+25,from.y+25); await page.mouse.down()
+  await page.mouse.move(destination.x-from.width/2+25,destination.y-from.height/2+25,{steps:12}); await page.mouse.up()
+  await expect.poll(() => frame.evaluate(id => window.__komuboard.canvas.textLayer.branches.index.parents.get(id), id)).toBe('file-tree')
+  await expect(frame.locator('[data-branch-edge=file-tree]')).toBeVisible()
+  await frame.locator('[data-branch-toggle=file-tree]').click()
+  await expect(card).toHaveCount(0)
+  await frame.locator('[data-branch-toggle=file-tree]').click()
+  await expect(card).toBeVisible()
+  await expect(editor).toHaveCount(0)
+  await page.getByRole('button', { name: 'Volver a Estudio', exact: true }).click()
+  await page.getByRole('button', { name: 'Reabrir', exact: true }).click()
+  await loaded(page)
+  const restored = await engine(page).evaluate(id => window.__komuboard.doc.getMap('objects').get(id).toJSON(), id)
+  assert.equal(restored.study.kind, 'file')
+  assert.equal(restored.runs.map(run => run.text).join(''), 'Renombrado.xls')
+  assert.equal(restored.study.key, originalKey)
+  assert.equal(await engine(page).evaluate(id => window.__komuboard.canvas.textLayer.branches.index.parents.get(id), id), 'file-tree')
 })

@@ -6,7 +6,7 @@ export type StudyObject = Record<string, any>
 export type LegacyStudyBoard = { version: number; boardId: string; name: string; content: Record<string, any>; assets: Record<string, string> }
 export type MigrationReport = { version: number; types: string[]; partial: string[]; errors: string[]; count: number }
 export function migrationTypeLabel(type: string) {
-  return ({ strokes: 'Trazos', texts: 'Texto', images: 'Imágenes', 'pdf-pages': 'Páginas PDF', 'pdf-shortcut': 'Accesos PDF', 'board-shortcut': 'Accesos a pizarras', 'important-countdown': 'Contadores', sticky: 'Notas', shapes: 'Figuras', connectors: 'Conectores', lines: 'Líneas', tables: 'Tablas', videos: 'Videos', 'shapes:review-marker': 'Marcadores de repaso' } as Record<string, string>)[type] || 'Elementos anteriores'
+  return ({ files: 'Archivos', strokes: 'Trazos', texts: 'Texto', images: 'Imágenes', 'pdf-pages': 'Páginas PDF', 'pdf-shortcut': 'Accesos PDF', 'board-shortcut': 'Accesos a pizarras', 'important-countdown': 'Contadores', sticky: 'Notas', shapes: 'Figuras', connectors: 'Conectores', lines: 'Líneas', tables: 'Tablas', videos: 'Videos', 'shapes:review-marker': 'Marcadores de repaso' } as Record<string, string>)[type] || 'Elementos anteriores'
 }
 export function migrationErrorSummary(errors: string[]) {
   const counts = new Map<string, number>()
@@ -15,7 +15,7 @@ export function migrationErrorSummary(errors: string[]) {
   if (counts.size > 3) lines.push(`Y ${counts.size - 3} problemas adicionales.`)
   return lines.join('\n')
 }
-export type StudyAttachment = { kind: 'pdf' | 'board' | 'shortcut' | 'important' | 'review' | 'youtube' | 'table' | 'legacy'; reference?: any; taskId?: string; videoId?: string; start?: number; end?: number; table?: any; original?: any; pinned?: boolean; view?: { center: { x: number; y: number }; zoom: number } }
+export type StudyAttachment = { kind: 'file' | 'pdf' | 'board' | 'shortcut' | 'important' | 'review' | 'youtube' | 'table' | 'legacy'; key?: string; mimeType?: string; reference?: any; taskId?: string; videoId?: string; start?: number; end?: number; table?: any; original?: any; pinned?: boolean; view?: { center: { x: number; y: number }; zoom: number } }
 
 export function studyReviewMarker(id: string, item: StudyObject): StudyObject {
   const view = item.reviewView
@@ -61,6 +61,9 @@ export async function convertStudyBoard(snapshot: LegacyStudyBoard, image: (item
         object = { id, authorId: 'estudio', type: 'stroke', points: item.points.flatMap((p: any) => [p.x, p.y]), color: item.color, width: item.width, style: 'solid', opacity: 1 }
       } else if (kind === 'texts') {
         object = { ...base, type: 'text', runs: [{ text: item.text, color: item.color }], fontFamily: 'system-ui', fontSize: item.fontSize, align: 'left' }
+      } else if (kind === 'media' && item.kind === 'file') {
+        type = 'files'
+        object = { ...studyCard(id, item.name || 'Archivo', { kind: 'file', key: await image(item, snapshot.assets[item.assetId]), mimeType: item.mimeType }), ...base, width: item.width, height: item.height }
       } else if (kind === 'media' && item.kind !== 'audio') {
         type = item.pdfSource ? 'pdf-pages' : 'images'
         object = { ...base, type: 'image', src: await image(item, snapshot.assets[item.assetId]), width: item.width, height: item.height }

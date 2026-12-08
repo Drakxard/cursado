@@ -2002,7 +2002,10 @@ export class BoardCanvas {
           return;
         }
         this.textLayer.beginMove(this.point());
-        const edit = alreadySole && recent;
+        // Embedded access cards defer editing so their second tap can open/download.
+        const study = objectsMap(this.opts.doc).get(tid)?.get('study') as { kind?: string } | undefined;
+        const accessCard = this.opts.study && study?.kind && ['file', 'pdf', 'board'].includes(study.kind);
+        const edit = alreadySole && recent && !accessCard;
         this.textTapEdit = edit ? { id: tid, x: p.x, y: p.y } : null;
         this.textSelectAt = edit ? null : { id: tid, t: Date.now() }; // record/restart the window
         return;
@@ -2280,11 +2283,8 @@ export class BoardCanvas {
     const rect = this.stage.container().getBoundingClientRect(), view = this.worldViewport()
     return this.textLayer.hitTest({ x: view.x + (clientX - rect.left) / rect.width * view.width, y: view.y + (clientY - rect.top) / rect.height * view.height })
   }
-  studyPdfLinkAt(clientX: number, clientY: number): string | null {
-    return this.tool === 'select' ? this.textLayer.studyPdfLinkAt(clientX, clientY) : null;
-  }
-  editStudyPdf(id: string): void {
-    if (this.tool === 'select') this.textLayer.editStudyPdf(id);
+  editStudyCard(id: string): void {
+    if (this.tool === 'select') this.textLayer.editStudyCard(id);
   }
 
   worldViewport(): { x: number; y: number; width: number; height: number } {

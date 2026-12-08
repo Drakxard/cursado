@@ -8,6 +8,20 @@ import { openStudyBoard, saveStudyBoard, confirmStudyMigration } from '../lib/st
 const snapshot = (boardId = 'example'): LegacyStudyBoard => ({ version: 1, boardId, name: 'Example', assets: {}, content: { strokes: [{ points: [{ x: 12, y: 20 }, { x: 40, y: 80 }], color: '#ff0000', width: 3 }], texts: [{ id: 'a', text: 'Trabajado', x: 30, y: 40, fontSize: 24, color: '#000000' }], media: [], shapes: [], camera: { x: 3, y: 7, zoom: 2 } } })
 const upload = async () => 'images/example.png'
 
+test('legacy file attachments migrate as downloadable originals instead of images', async () => {
+  const source = snapshot()
+  source.content.media = [{ id: 'file', kind: 'file', name: 'plan.xlsx', assetId: 'asset', mimeType: 'application/octet-stream', x: 12, y: 34, width: 280, height: 76 }]
+  source.assets.asset = 'data:application/octet-stream;base64,AAH/'
+  const result = await convertStudyBoard(source, async (item, data) => {
+    assert.equal(item.kind, 'file'); assert.equal(data, source.assets.asset)
+    return 'original.file'
+  })
+  const card = result.objects.find(object => object.study?.kind === 'file')!
+  assert.equal(card.study.key, 'original.file'); assert.equal(card.runs[0].text, 'plan.xlsx')
+  assert.equal(card.x, 12); assert.equal(card.y, 34)
+  assert.deepEqual(result.report.errors, []); assert.deepEqual(result.report.partial, [])
+})
+
 test('review markers keep their circle, geometry and saved camera without partial migration', async () => {
   const source = snapshot()
   const marker = { id:'review',kind:'circle',visualType:'review-marker',x:1135.370460069432,y:145.8020705296085,width:56,height:56,color:'#202020',strokeWidth:3.5,reviewView:{center:{x:693.2792668363143,y:437.52452590707617},zoom:1},labelFontSize:16 }

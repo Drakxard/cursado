@@ -15,3 +15,6 @@ export const UPLOAD_IMAGE_EXT: Readonly<Record<string, string>> = {
 
 /** The accepted MIME types — for a membership check or a file-input `accept` attribute. */
 export const UPLOAD_IMAGE_TYPES: readonly string[] = Object.keys(UPLOAD_IMAGE_EXT);
+
+/** Original file attachments are stored separately from the realtime document. */
+export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;

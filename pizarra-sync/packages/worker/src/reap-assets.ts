@@ -27,6 +27,7 @@ export function collectImageKeys(doc: Y.Doc): string[] {
   for (const m of objectsMap(doc).values()) {
     const o = readObject(m);
     if (o?.type === "image" && o.src) keys.push(o.src);
+    if (o?.type === "text" && o.study?.kind === "file" && typeof o.study.key === "string") keys.push(o.study.key);
   }
   return keys;
 }

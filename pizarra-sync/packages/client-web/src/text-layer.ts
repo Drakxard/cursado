@@ -2484,7 +2484,7 @@ export class TextLayer {
     this.finishCameraMotion();
     const m = this.objects.get(id);
     const obj = m ? readObject(m) : null;
-    if (obj?.type !== "text" || obj.locked || (obj.study && obj.study.kind !== 'pdf')) return;
+    if (obj?.type !== "text" || obj.locked || (obj.study && !['pdf', 'file', 'board'].includes(obj.study.kind))) return;
     const session: Omit<EditSession, "el" | "editable"> = {
       id,
       x: obj.x,
@@ -2819,12 +2819,9 @@ export class TextLayer {
     }
     return null;
   }
-  studyPdfLinkAt(x: number, y: number): string | null {
-    const element = this.linkAtPoint(x, y)?.closest<HTMLElement>('[data-study="pdf"][data-id]');
-    return element?.dataset.id || null;
-  }
-  editStudyPdf(id: string): void {
-    if ((this.objects.get(id)?.get('study') as TextObject['study'])?.kind === 'pdf') this.beginEdit(id, true);
+  editStudyCard(id: string): void {
+    const kind = (this.objects.get(id)?.get('study') as TextObject['study'])?.kind;
+    if (kind && ['file', 'pdf', 'board'].includes(kind)) this.beginEdit(id, true);
   }
   // ---- toolbar (the floating <komu-text-bar> above the active editor) ----
 

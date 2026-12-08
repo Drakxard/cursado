@@ -18,9 +18,14 @@ export function paintStudy(el: HTMLElement, obj: TextObject): boolean {
     return false
   }
   el.dataset.study = study.kind
-  if (study.kind === 'pdf') {
+  if (study.kind === 'file') {
+    el.title = 'Un clic para editar el nombre · Doble clic para descargar'
+    el.setAttribute('aria-label', obj.runs.map(run => run.text).join(''))
+    return false
+  }
+  if (study.kind === 'pdf' || study.kind === 'board') {
     el.dataset.pinned = String(!!study.pinned)
-    el.title = 'Clic en el nombre para abrir · Clic fuera del texto para editar · Mantener presionado para fijar'
+    el.title = 'Un clic para editar el nombre · Doble clic para abrir' + (study.kind === 'pdf' ? ' · Mantener presionado para fijar' : '')
     return false
   }
   el.style.overflow = 'hidden'

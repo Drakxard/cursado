@@ -2,7 +2,7 @@ import * as Y from 'yjs'
 import { addObject, objectsMap, orderArray, type BoardObject, type TextRun } from '@komuboard/shared'
 import type YProvider from 'y-partyserver/provider'
 import type { BoardCanvas } from './canvas'
-import { uploadImage, UploadError, imageSrcUrl } from './uploads'
+import { uploadImage, uploadAttachment, UploadError, imageSrcUrl } from './uploads'
 import { convertStudyBoard, repairStudyReviewMarker, migrationErrorSummary, studyCard, STUDY_CONVERTER_VERSION, type StudyObject, type StudyAttachment, type MigrationReport } from '../../../../lib/study-board-migration'
 import { BOARD_PDF_MIME, BOARD_LINK_MIME, BOARD_IMPORTANT_MIME, BOARD_SHORTCUT_MIME, parseBoardShortcutDrag, parseBoardPdfDrag, parseBoardLinkDrag, parseImportantDrag } from '../../../../lib/board-library-contract'
 import './study.css'
@@ -98,6 +98,12 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
   onBoard('dblclick', event => {
     if (event.button !== 0 || (event.target as Element).closest('button,input,textarea,[contenteditable]')) return
     const id = canvas.studyHitAt(event.clientX, event.clientY)
+    const study = id ? objectsMap(doc).get(id)?.get('study') as StudyAttachment | undefined : undefined
+    if (study && ['file', 'pdf', 'board'].includes(study.kind)) {
+      event.preventDefault(); event.stopImmediatePropagation()
+      cancelCardRename(); canvas.finishStudyEdits()
+      return
+    }
     if (!id || objectsMap(doc).get(id)?.get('type') !== 'image') return
     event.preventDefault(); event.stopImmediatePropagation()
     readImage(id)
@@ -181,6 +187,7 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
     const key = `${item.assetId}:${item.pdfSource ? item.pageNumber : ''}`
     if (!uploaded.has(key)) uploaded.set(key, (async () => {
       let blob = await (await fetch(data)).blob()
+      if (item.kind === 'file') return uploadAttachment(blob)
       if (item.pdfSource) {
         blob = await renderPdfPage(blob, item.pageNumber || 1)
       }
@@ -408,9 +415,12 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
         positionPinned:position?.pdfId===id,readingPosition:position?.pdfId===id ? position.hash : undefined } : {}) })
   }
   onDocument('study-open-pdf', ((event: CustomEvent) => openPdf(event.detail.id)) as EventListener)
-  type CardPress = { id: string; pointer: number; x: number; y: number; held: boolean; textLink: boolean; diagram: boolean; timer?: ReturnType<typeof setTimeout> }
+  type CardPress = { id: string; pointer: number; x: number; y: number; held: boolean; diagram: boolean; timer?: ReturnType<typeof setTimeout> }
   let press: CardPress | undefined
   let lastTap: { id: string; at: number } | undefined
+  let cardRenameTimer: ReturnType<typeof setTimeout> | undefined
+  const cancelCardRename = () => { clearTimeout(cardRenameTimer); cardRenameTimer = undefined }
+  cleanups.push(cancelCardRename)
   const card = (id: string) => [...document.querySelectorAll<HTMLElement>('[data-study][data-id]')].find(el => el.dataset.id === id)
   const clearPress = () => {
     if (press?.timer) clearTimeout(press.timer)
@@ -419,14 +429,15 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
   }
   cleanups.push(() => clearPress())
   onDocument('pointerdown', event => {
+    cancelCardRename()
     if (press) { clearPress(); lastTap = undefined; return }
     if (event.button !== 0 || !event.isPrimary || (event.target as Element).closest('button,input,[contenteditable],.text-bar')) return
     const id = canvas.studyHitAt(event.clientX, event.clientY)
     const map = id ? objectsMap(doc).get(id) : undefined
     const study = map?.get('study') as StudyAttachment | undefined
     const diagram = map?.get('type') === 'image' && typeof map.get('plantumlSource') === 'string' && map.get('locked') !== true
-    if (!id || (!diagram && (!study || !['pdf', 'board'].includes(study.kind)))) { lastTap = undefined; return }
-    const current = press = { id, pointer: event.pointerId, x: event.clientX, y: event.clientY, held: false, diagram, textLink: canvas.studyPdfLinkAt(event.clientX, event.clientY) === id } as CardPress
+    if (!id || (!diagram && (!study || !['pdf', 'board', 'file'].includes(study.kind)))) { lastTap = undefined; return }
+    const current = press = { id, pointer: event.pointerId, x: event.clientX, y: event.clientY, held: false, diagram } as CardPress
     if (diagram || study?.kind === 'pdf') {
       card(id)?.classList.add('study-holding')
       current.timer = setTimeout(() => {
@@ -459,18 +470,31 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
       return
     }
     const study = objectsMap(doc).get(current.id)?.get('study') as StudyAttachment | undefined
-    if (study?.kind === 'pdf') {
-      lastTap = undefined
-      if (current.textLink && Math.hypot(event.clientX - current.x, event.clientY - current.y) <= 8) openPdf(current.id)
-      else if (!current.textLink) setTimeout(() => canvas.editStudyPdf(current.id), 0)
+    if (study && ['file', 'pdf', 'board'].includes(study.kind)) {
+      if (lastTap?.id === current.id && Date.now() - lastTap.at < 450) {
+        lastTap = undefined
+        if (study.kind === 'pdf') { openPdf(current.id); return }
+        if (study.kind === 'board') {
+          canvas.finishStudyEdits()
+          card(current.id)?.classList.add('study-opening')
+          send('open', { id: current.id, study }); return
+        }
+        if (typeof study.key !== 'string' || !/^[a-f0-9]{64}\.file$/.test(study.key)) return
+        const name = ((objectsMap(doc).get(current.id)?.get('runs') || []) as TextRun[]).map(run => run.text).join('') || 'Archivo'
+        void (async () => {
+          const response = await fetch(imageSrcUrl(study.key!))
+          if (!response.ok) throw new Error(`No se pudo descargar el archivo (HTTP ${response.status}).`)
+          const url = URL.createObjectURL(await response.blob()), anchor = document.createElement('a')
+          anchor.href = url; anchor.download = name
+          document.body.append(anchor); anchor.click(); anchor.remove()
+          setTimeout(() => URL.revokeObjectURL(url), 60000)
+        })().catch(error => send('error', { error: String(error) }))
+      } else {
+        lastTap = { id: current.id, at: Date.now() }
+        cardRenameTimer = setTimeout(() => { cardRenameTimer = undefined; lastTap = undefined; canvas.editStudyCard(current.id) }, 450)
+      }
       return
     }
-    if (lastTap?.id === current.id && Date.now() - lastTap.at < 450) {
-      lastTap = undefined
-      const study = objectsMap(doc).get(current.id)?.get('study') as StudyAttachment
-      card(current.id)?.classList.add('study-opening')
-      send('open', { id: current.id, study })
-    } else lastTap = { id: current.id, at: Date.now() }
   }, true)
   onDocument('pointercancel', () => { clearPress(); lastTap = undefined }, true)
   onWindow('blur', clearPress)

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 
-import { addImage, addStamp } from "@komuboard/shared";
+import { addImage, addStamp, addText } from "@komuboard/shared";
 
 import { ASSET_GRACE_MS, collectImageKeys, keysToSweep, sweepIsSafe } from "./reap-assets";
 
@@ -50,6 +50,13 @@ describe("sweepIsSafe — circuit breaker", () => {
 });
 
 describe("collectImageKeys", () => {
+  it("retains original file attachments during the orphan sweep", () => {
+    const doc = new Y.Doc();
+    addText(doc, { id: 'file', type: 'text', x: 0, y: 0, runs: [{ text: 'plan.xlsx' }], fontSize: 18, fontFamily: 'Arial', align: 'left', authorId: 'u', study: { kind: 'file', key: 'original.file' } });
+    expect(collectImageKeys(doc)).toEqual(['original.file']);
+    expect(keysToSweep(new Set(collectImageKeys(doc)), [{ key: 'original.file', uploaded: OLD }], NOW)).toEqual([]);
+    doc.destroy();
+  });
   it("returns image srcs, ignoring stamps and other objects", () => {
     const doc = new Y.Doc();
     addImage(doc, {
