@@ -188,6 +188,10 @@ export function setBranchParent(doc: Y.Doc, id: string, parent?: string): boolea
       return false;
   }
   doc.transact(() => {
+    if (parent !== index.parents.get(id)) for (const node of [id, ...index.descendants(id)]) {
+      const map = objects.get(node);
+      if (map?.get("locked") !== true) map?.delete("branchLayoutShifts");
+    }
     for (const member of members) if (member !== id) objects.get(member)?.delete("branchParent");
     if (parent) {
       node.set("branchParent", parent);

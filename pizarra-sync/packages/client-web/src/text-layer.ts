@@ -559,7 +559,8 @@ export class TextLayer {
       }
       this.invalidate(events);
       this.render();
-      if (collapsed.size) this.restoreBranchSpacing(collapsed);
+      const layoutTriggers = new Set([...expanded, ...collapsed]);
+      if (layoutTriggers.size) for (const id of this.restoreBranchSpacing(layoutTriggers)) changed.add(id);
       for (const [id, before] of previous) {
         const after = this.branchBounds(id);
         if (after && (after.width > before.width + .01 || after.height > before.height + .01)) changed.add(id);
@@ -567,7 +568,7 @@ export class TextLayer {
       for (const id of expanded) for (const child of this.branches.index.descendants(id))
         if (this.branches.isVisible(child)) changed.add(child);
       if (changed.size) {
-        this.arrangeBranches(changed, attached, BRANCH_LAYOUT_ORIGIN, expanded);
+        this.arrangeBranches(changed, attached, BRANCH_LAYOUT_ORIGIN, layoutTriggers);
         this.opts.doc.transact(() => this.branches.saveAreas(), BRANCH_LAYOUT_ORIGIN);
       }
       this.flushBranchLayoutsSoon();
@@ -690,16 +691,22 @@ export class TextLayer {
     return size;
   }
 
-  private restoreBranchSpacing(collapsed: Set<string>): void {
-    const sources = new Set(collapsed);
-    for (const id of collapsed) for (const child of this.branches.index.descendants(id)) sources.add(child);
+  /** Reflow the affected trees from user positions, so nested folds never accumulate gaps. */
+  private restoreBranchSpacing(triggers: Set<string>): Set<string> {
+    const index = this.branches.index;
+    const rootOf = (id: string): string => {
+      let parent = index.parents.get(id);
+      while (parent) { id = parent; parent = index.parents.get(id); }
+      return id;
+    };
+    const roots = new Set([...triggers].map(rootOf));
     this.opts.doc.transact(() => {
       for (const [id, map] of this.objects) {
         const shifts = this.readObj(id)?.branchLayoutShifts;
         if (!shifts) continue;
         const remaining = { ...shifts };
         let dx = 0, dy = 0, changed = false;
-        for (const source of sources) if (remaining[source]) {
+        for (const source of Object.keys(remaining)) if (roots.has(rootOf(source))) {
           dx -= remaining[source]!.dx; dy -= remaining[source]!.dy;
           delete remaining[source]; changed = true;
         }
@@ -707,8 +714,10 @@ export class TextLayer {
         if (map.get("locked") !== true) translateObjects(this.opts.doc, [id], dx, dy);
         if (Object.keys(remaining).length) map.set("branchLayoutShifts", remaining);
         else map.delete("branchLayoutShifts");
+        this.objCache.delete(id);
       }
     }, BRANCH_LAYOUT_ORIGIN);
+    return new Set([...index.enabled].filter(id => roots.has(rootOf(id))));
   }
 
   /** Resolve actual visible contour intersections; never compact or recenter manual placement. */
