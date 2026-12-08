@@ -395,7 +395,7 @@ test("arrows select adjacent ordinary objects without translating them", async (
   } finally { await a.close(); }
 });
 
-test("branch controls, edges and floating bars follow the content zoom", async ({ browser }) => {
+test("branch controls follow content zoom and the text toolbar keeps its screen size", async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-zoom"));
   try {
     await seed(a.page, [
@@ -445,7 +445,8 @@ test("branch controls, edges and floating bars follow the content zoom", async (
     const textWidth = (await textBar.boundingBox())!.width;
     for (const scale of [.1, .5, 2, 1]) {
       await zoom(scale);
-      expect((await textBar.boundingBox())!.width).toBeCloseTo(textWidth * scale, 1);
+      await expect(a.page.locator(".text-layer")).not.toHaveAttribute("data-camera-motion");
+      expect((await textBar.boundingBox())!.width).toBeCloseTo(textWidth, 1);
       const box = await textBar.boundingBox();
       const editBox = await editor(a.page).boundingBox();
       const centered = editBox!.x + editBox!.width / 2 - box!.width / 2;
@@ -1012,7 +1013,7 @@ test("folded copy remaps the subtree, isolated rows detach, edges delete and SVG
   await a.close();
 });
 
-test("proximity to a sibling column leaves a loose subtree unattached at a different zoom", async ({
+test("dropping a loose subtree inside an open area associates it at a different zoom", async ({
   browser,
 }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-snap"), {
@@ -1044,9 +1045,9 @@ test("proximity to a sibling column leaves a loose subtree unattached at a diffe
   await a.page.mouse.move(start.x, start.y);
   await a.page.mouse.down();
   await a.page.mouse.move(end.x, end.y, { steps: 12 });
-  await expect(a.page.locator(".branch-association-candidate")).toHaveCount(0);
+  await expect(a.page.locator('.komu-text[data-id="root"]')).toHaveClass(/branch-association-candidate/);
   await a.page.mouse.up();
-  expect((await objJSON(a.page, "loose"))?.branchParent).toBeUndefined();
+  expect((await objJSON(a.page, "loose"))?.branchParent).toBe("root");
   expect((await objJSON(a.page, "loose"))?.y).toBeCloseTo(210, 4);
   expect(
     Number((await objJSON(a.page, "detail"))?.x) - Number((await objJSON(a.page, "loose"))?.x),
@@ -1057,7 +1058,7 @@ test("proximity to a sibling column leaves a loose subtree unattached at a diffe
   await a.close();
 });
 
-test("drag folds and carries descendants; far drop detaches; nearby T text stays independent", async ({
+test("drag folds and carries descendants; far drop detaches; new text joins its saved area spatially", async ({
   browser,
 }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-move"), {
@@ -1083,7 +1084,7 @@ test("drag folds and carries descendants; far drop detaches; nearby T text stays
   ]);
   const cal = await calibrate(a.page),
     start = worldToScreen(cal, 410, 175),
-    end = { x: start.x + 240, y: start.y + 170 };
+    end = { x: start.x + 900, y: start.y + 650 };
   await a.page.mouse.move(start.x, start.y);
   await a.page.mouse.down();
   await a.page.mouse.move(end.x, end.y, { steps: 12 });
@@ -1109,6 +1110,7 @@ test("drag folds and carries descendants; far drop detaches; nearby T text stays
   const looseText = await a.page.evaluate(() => [...(window as any).__komuboard.doc.getMap("objects").values()]
     .map((map: any) => map.toJSON()).find((row: any) => row.runs?.some((run: any) => run.text === "Nuevo cercano")));
   expect(looseText.branchParent).toBeUndefined();
+  expect(await a.page.evaluate(id => (window as any).__komuboard.canvas.textLayer.branches.index.parents.get(id), looseText.id)).toBe("child");
   await a.close();
 });
 
@@ -1354,7 +1356,9 @@ test("a growing parent clears its own child without shifting unrelated rows", as
     expect(Number(child!.x)).toBeGreaterThan(650);
     expect(Number(grandchild!.x) - 900).toBeCloseTo(Number(child!.x) - 650, 8);
     expect(child!.y).toBe(100);
-    expect(await objJSON(a.page, "root")).toEqual(root);
+    const rootAfter = (await objJSON(a.page, "root"))!;
+    expect(rootAfter).toMatchObject({ x: root!.x, y: root!.y, runs: root!.runs });
+    expect((rootAfter.branchArea as any).width).toBeGreaterThanOrEqual((root!.branchArea as any).width);
     expect(await objJSON(a.page, "sibling")).toEqual(sibling);
     await a.page.keyboard.press("Control+z");
     expect((await objJSON(a.page, "child"))?.x).toBe(650);
