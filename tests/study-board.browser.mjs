@@ -1722,7 +1722,7 @@ test('Study outline branches keep editor focus, independent rows and folded stat
   })
   await frame.locator('#board').click({ position: { x: 10, y: 10 } })
   await frame.evaluate(id => window.__komuboard.canvas.selectById(id), parent)
-  await page.keyboard.press('Control+Enter')
+  await page.keyboard.press('Tab')
   let editor = frame.locator('.komu-text-editor[contenteditable="true"]')
   await expect(editor).toBeFocused()
   await editor.fill('Unidad 1: Probabilidad\nUnidad 2: Variables aleatorias\nUnidad 3: Características')
