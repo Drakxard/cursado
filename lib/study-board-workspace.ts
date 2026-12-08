@@ -37,9 +37,15 @@ async function cachedOriginal(boardId: string): Promise<LegacyStudyBoard | null>
     return { version: 1, boardId, name: board.name, content, assets }
   } finally { db.close() }
 }
-export async function openStudyBoard(root: FileSystemDirectoryHandle, boardId: string, sharedRoomId?: string, cooperationRoomId?: string) {
+export async function openStudyBoard(root: FileSystemDirectoryHandle | null, boardId: string, sharedRoomId?: string, cooperationRoomId?: string) {
   if (sharedRoomId && !/^study-[a-f0-9-]{36}$/.test(sharedRoomId)) throw new Error('Sala compartida inválida.')
   if (cooperationRoomId && !/^study-[a-f0-9-]{36}$/.test(cooperationRoomId)) throw new Error('Sala cooperativa inválida.')
+  if (!root) {
+    path(boardId)
+    if (!sharedRoomId) throw new Error('Falta la carpeta de esta pizarra.')
+    const record: StudyBoardRecord = { version: 1, boardId, roomId: sharedRoomId, status: 'accepted' }
+    return { record, snapshot: null, approved: {} }
+  }
   return withWorkspaceFileLock(`study-sync:${boardId}`, async () => {
     let record = await readWorkspaceJson<StudyBoardRecord | null>(root, path(boardId), null)
     if (!record) {

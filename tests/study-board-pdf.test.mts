@@ -59,3 +59,41 @@ test('incomplete downloads are retryable and shared boards reuse the supplied ro
   assert.equal(first.record.roomId,room);assert.equal(again.record.roomId,room);assert.equal(first.record.status,'accepted');assert.equal(first.snapshot,null)
   assert.equal(await publishStudyPdf(root,room,reference),reference.sharedPdf)
 })
+
+
+test('shared links open without a filesystem and accept only valid shared rooms', async () => {
+  const result = await openStudyBoard(null, 'shared-ram', room)
+  assert.equal(result.record.roomId, room)
+  assert.equal(result.record.status, 'accepted')
+  assert.equal(result.snapshot, null)
+  await assert.rejects(openStudyBoard(null, 'shared-ram'), /carpeta/)
+  await assert.rejects(openStudyBoard(null, 'shared-ram', 'invalid'), /inválida/)
+})
+
+test('RAM downloads verify bytes, report completion and return revocable blob URLs', async t => {
+  const hash = await digest(pdf), percent: number[] = []
+  const reference = { materialId: 1, subjectId: 's', fileName: 'Uno.pdf', workspaceFileId: null, sharedPdf: { roomId: room, hash, size: pdf.size } }
+  const originalFetch = globalThis.fetch
+  const urls: string[] = []
+  t.mock.method(globalThis, 'fetch', async input => {
+    urls.push(String(input)); return new Response(pdf)
+  })
+  const url = await downloadStudyPdf(null, reference, n => percent.push(n))
+  assert.match(url, /^blob:/)
+  assert.match(urls[0]!, new RegExp(`/study-pdf/${room}/${hash}$`))
+  assert.equal(await (await originalFetch(url)).text(), await pdf.text())
+  assert.equal(percent[0], 0); assert.equal(percent.at(-1), 100)
+  URL.revokeObjectURL(url)
+  await assert.rejects(originalFetch(url))
+})
+
+test('RAM downloads reject corrupt content and cancellation before creating a URL', async t => {
+  const hash = await digest(pdf)
+  const reference = { materialId: 1, subjectId: 's', fileName: 'Uno.pdf', workspaceFileId: null, sharedPdf: { roomId: room, hash, size: pdf.size } }
+  t.mock.method(URL, 'createObjectURL', () => { assert.fail('Invalid downloads must not create a URL') })
+  t.mock.method(globalThis, 'fetch', async () => new Response('incomplete'))
+  await assert.rejects(downloadStudyPdf(null, reference, () => {}), /incompleta/)
+  t.mock.method(globalThis, 'fetch', async () => new Response(pdf))
+  const controller = new AbortController(); controller.abort()
+  await assert.rejects(downloadStudyPdf(null, reference, () => {}, controller.signal), { name: 'AbortError' })
+})

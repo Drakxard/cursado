@@ -1,0 +1,39 @@
+name: Enlaces de Estudio sin carpeta
+
+on:
+  push:
+    paths: ['components/**', 'lib/**', 'public/pdfjs/**', 'tests/shared-study-board.browser.mjs', 'tests/study-board-pdf.test.mts', '.github/workflows/shared-study-board.yml']
+  pull_request:
+    paths: ['components/**', 'lib/**', 'public/pdfjs/**', 'tests/shared-study-board.browser.mjs', 'tests/study-board-pdf.test.mts', '.github/workflows/shared-study-board.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shared-study-board-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shared-study-board:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
+        working-directory: pizarraproyecto-main
+      - run: pnpm install --frozen-lockfile
+        working-directory: pizarra-sync
+      - run: npm run typecheck
+      - run: node --test --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON tests/study-board-pdf.test.mts
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: node --test tests/shared-study-board.browser.mjs tests/board-reader-visibility.browser.mjs

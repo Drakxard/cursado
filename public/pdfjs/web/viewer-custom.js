@@ -1,5 +1,13 @@
 (function () {
   if (new URLSearchParams(window.location.search).get("embeddedReadOnly") === "1" || new URLSearchParams(window.location.search).get("libraryReadOnly") === "1") return;
+  if (new URLSearchParams(location.search).get("sharedBoardReader") === "1") {
+    const configure = event => {
+      if (event.detail?.source !== window) return;
+      window.PDFViewerApplicationOptions?.setAll({ disablePreferences: true, disableHistory: true, enableScripting: false });
+    };
+    parent.document.addEventListener("webviewerloaded", configure);
+    document.addEventListener("webviewerloaded", configure);
+  }
   const hasInitialPresentationQuery = String(
     new URLSearchParams(window.location.search).get("presentationTagIds") || ""
   ).trim().length > 0;
@@ -5046,7 +5054,9 @@
       }, true);
       window.addEventListener("message", event => {
         if (event.origin !== location.origin || event.source !== parent) return;
-        if (event.data?.type === "restoreViewerReadingPosition" && typeof event.data.hash === "string" && /^#?page=\d+&zoom=/.test(event.data.hash) && event.data.hash.length <= 512) app.pdfLinkService.setHash(event.data.hash.replace(/^#/, ""));
+        if (event.data?.type === "restoreViewerReadingPosition") void restoreBoardReadingPosition(event.data);
+        if (event.data?.type === "board-reader:node-context") updateNodePositionButton(event.data);
+        if (event.data?.type === "requestViewerEscape") postToParent({type:"shared-pdf:closed"});
       });
       return;
     }

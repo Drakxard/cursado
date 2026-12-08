@@ -24,6 +24,8 @@ export function BoardLibraryClient({authSession}:{authSession:AuthSession}) {
     parent.postMessage({ type: 'board-library:open-board', session, boardId, reference }, location.origin)
   }, [session, boardId])
   const [providedRoot,setProvidedRoot] = useState<FileSystemDirectoryHandle | null>(null)
+  const [memoryOnly,setMemoryOnly] = useState(false)
+  const [memoryUrl,setMemoryUrl] = useState<string | null>(null)
   const [initialized,setInitialized] = useState(false)
   const [reference,setReference] = useState<BoardPdfReference | null>(null)
   const [error,setError] = useState('')
@@ -53,6 +55,8 @@ export function BoardLibraryClient({authSession}:{authSession:AuthSession}) {
     if(!session || !boardId || window.parent === window) {setError('Abrí la biblioteca desde una pizarra.');return}
     const receive = (event:MessageEvent) => {
       if(event.origin===location.origin && event.source===viewerHost.current?.querySelector('iframe')?.contentWindow) {
+        if(event.data?.type==='shared-pdf:closed') { send('board-library:reader-closed'); return }
+        if(event.data?.type==='viewerDocumentError') { setError(event.data.error || 'No se pudo abrir el PDF.'); return }
         if(event.data?.type==='board-reader:ready' || event.data?.type==='viewerReady') { forwardReaderVisibility(); forwardNodeContext() }
         if(event.data?.type==='viewerPageRendered') {
           forwardReaderVisibility()
@@ -77,6 +81,7 @@ export function BoardLibraryClient({authSession}:{authSession:AuthSession}) {
       }
       if(event.origin!==location.origin || event.source!==parent || event.data?.session!==session || event.data?.boardId!==boardId) return
       if(event.data.type==='board-library:init') {
+        setMemoryOnly(event.data.memoryOnly === true)
         readerVisible.current=event.data.readerVisible!==false
         pendingReadingPosition.current=typeof event.data.readingPosition==='string' ? event.data.readingPosition : null
         readingRequest.current=typeof event.data.requestId==='string' ? event.data.requestId : ''
@@ -119,14 +124,14 @@ export function BoardLibraryClient({authSession}:{authSession:AuthSession}) {
   },[session,boardId,reader,calendar])
   const root = providedRoot
   useEffect(()=>{
-    if(!initialized || !isLocalStorageMode() || providedRoot)return
+    if(!initialized || memoryOnly || !isLocalStorageMode() || providedRoot)return
     let current = true
     void loadWorkspaceHandle().then(async handle=>{
       if(!handle || await queryWorkspacePermission(handle)!=='granted') throw new Error('Conectá la carpeta de Estudio para consultar sus PDF.')
       if(current){setReadyWorkspaceHandle(handle);setProvidedRoot(handle)}
     }).catch(error=>{if(current)setError(error.message)})
     return ()=>{current=false}
-  },[initialized,providedRoot])
+  },[initialized,providedRoot,memoryOnly])
   useEffect(()=>{
     if(!root)return
     void loadServicesFile(root).then(services=>{
@@ -134,12 +139,17 @@ export function BoardLibraryClient({authSession}:{authSession:AuthSession}) {
     }).catch(()=>{})
   },[root])
   useEffect(()=>{
-    if(!reader || !initialized || !reference || (isLocalStorageMode() && !root)) return
+    if(!reader || !initialized || !reference || (!memoryOnly && isLocalStorageMode() && !root)) return
     let current = true
     const controller = new AbortController()
+    let objectUrl: string | null = null
     setResolved(false); setError(''); setDownload(null)
     void (async()=>{
-      if(isLocalStorageMode()) {
+      if(memoryOnly) {
+        objectUrl = await downloadStudyPdf(null,reference,value=>{if(current)setDownload(value)},controller.signal)
+        if (!current) { URL.revokeObjectURL(objectUrl); objectUrl = null; return }
+        setMemoryUrl(objectUrl)
+      } else if(isLocalStorageMode()) {
         setReadyWorkspaceHandle(root!)
         const material = await getLocalMaterialById(reference.materialId, reference.subjectId)
         const localFile = reference.workspaceFileId && await readFile(root!,reference.workspaceFileId.slice(12))
@@ -158,15 +168,15 @@ export function BoardLibraryClient({authSession}:{authSession:AuthSession}) {
       }
       if(current) setResolved(true)
     })().catch(error=>{if(current)setError(error.message)})
-    return ()=>{current=false;controller.abort()}
-  },[reader,initialized,reference,root])
+    return ()=>{current=false;controller.abort();if(objectUrl)URL.revokeObjectURL(objectUrl)}
+  },[reader,initialized,reference,root,memoryOnly])
   useEffect(() => { if (reader && error) send('board-library:reader-error') }, [reader, error])
-  if(error) return <main style={{padding:24}}><p role="alert">{error}</p>{isLocalStorageMode()&&!root&&<button onClick={()=>{
+  if(error) return <main style={{padding:24}}><p role="alert">{error}</p>{!memoryOnly&&isLocalStorageMode()&&!root&&<button onClick={()=>{
     void pickWorkspaceRootHandle().then(handle=>{setReadyWorkspaceHandle(handle);setProvidedRoot(handle);setError('')}).catch(error=>setError(error.message))
   }}>Conectar carpeta</button>}{reader&&<button onClick={()=>send('board-library:reader-closed')}>Volver a la pizarra</button>}</main>
-  if(!initialized || (isLocalStorageMode() && !root)) return reader ? <main aria-busy="true" aria-label="Abriendo PDF" /> : <p role="status">Conectando la biblioteca…</p>
+  if(!initialized || (!memoryOnly && isLocalStorageMode() && !root)) return reader ? <main aria-busy="true" aria-label="Abriendo PDF" /> : <p role="status">Conectando la biblioteca…</p>
   const content = calendar ? <ImportantProgressView active onBack={()=>send('board-library:calendar-closed')} initialCalendarTaskId={params.get('taskId')??undefined} /> : reader ? <div ref={viewerHost} style={{height:'100dvh'}}>{resolved && reference
-    ? <PracticeViewerClient material={material} materialId={reference.materialId} mode="inline" boardReader onRequestClose={()=>send('board-library:reader-closed')} />
+    ? memoryOnly ? <iframe title="PDF compartido" style={{height:'100%',width:'100%',border:0}} src={`/pdfjs/web/viewer.html?${new URLSearchParams({file:memoryUrl || '',fileName:reference.fileName,boardReader:'1',sharedBoardReader:'1',viewerMode:'inline'})}`} onLoad={()=>{forwardReaderVisibility();forwardNodeContext()}} /> : <PracticeViewerClient material={material} materialId={reference.materialId} mode="inline" boardReader onRequestClose={()=>send('board-library:reader-closed')} />
     : download !== null ? <div role="status" style={{padding:24}}><p>Descargando {reference?.fileName}: {download}%</p><progress value={download} max={100} style={{width:'min(360px, 100%)'}} /></div> : <div aria-busy="true" aria-label="Abriendo PDF" />}</div>
     : <SubjectWheelLoader authSession={authSession} boardLibrary />
   return <StudyBoardNavigationContext.Provider value={navigateBoard}>{root ? <EmbeddedWorkspaceProvider rootHandle={root}>{content}</EmbeddedWorkspaceProvider> : content}</StudyBoardNavigationContext.Provider>

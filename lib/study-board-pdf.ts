@@ -30,19 +30,21 @@ export async function publishStudyPdf(root: FileSystemDirectoryHandle, roomId: s
   return sharedPdf
 }
 
-export async function downloadStudyPdf(root: FileSystemDirectoryHandle, reference: BoardPdfReference, progress: (percent:number)=>void, signal?: AbortSignal) {
+export async function downloadStudyPdf(root: FileSystemDirectoryHandle | null, reference: BoardPdfReference, progress: (percent:number)=>void, signal?: AbortSignal) {
   const shared = reference.sharedPdf
   if(!shared) throw new Error('Quien agregó este acceso debe abrir la pizarra para publicar el PDF.')
   const {hash,roomId,size} = shared, path = sharedPdfPath(hash)
   return withWorkspaceFileLock(`study-pdf:${hash}`,async()=>{
-    const marker = await readJson<{complete?:boolean}>(root,`pizarrasCompartidas/${hash}.json`,{})
-    // PDF.js may have saved local annotations. Do not replace an already completed copy.
-    if(marker.complete && await readFile(root,path)) return `workspace://${path}`
-    for(const mirror of Object.values(cooperationState().mirrors)) {
-      const resource = Object.values({...mirror.baseline.resources,...mirror.incoming?.resources}).find(resource=>!resource.deleted && resource.blob?.hash === hash)
-      if(!resource) continue
-      const localPath = mapBindingText(resource.key,mirror.binding,true), local = await readFile(root,localPath)
-      if(local && local.size === size && await digest(local) === hash) return `workspace://${localPath}`
+    if (root) {
+      const marker = await readJson<{complete?:boolean}>(root,`pizarrasCompartidas/${hash}.json`,{})
+      // PDF.js may have saved local annotations. Do not replace an already completed copy.
+      if(marker.complete && await readFile(root,path)) return `workspace://${path}`
+      for(const mirror of Object.values(cooperationState().mirrors)) {
+        const resource = Object.values({...mirror.baseline.resources,...mirror.incoming?.resources}).find(resource=>!resource.deleted && resource.blob?.hash === hash)
+        if(!resource) continue
+        const localPath = mapBindingText(resource.key,mirror.binding,true), local = await readFile(root,localPath)
+        if(local && local.size === size && await digest(local) === hash) return `workspace://${localPath}`
+      }
     }
     progress(0)
     const response = await fetch(endpoint(roomId,hash),{signal})
@@ -60,6 +62,11 @@ export async function downloadStudyPdf(root: FileSystemDirectoryHandle, referenc
     const blob = new Blob(chunks as BlobPart[],{type:'application/pdf'})
     if(received !== size || await digest(blob) !== hash) throw new Error('La descarga quedó incompleta o el PDF cambió. Reintentá abrirlo.')
     signal?.throwIfAborted()
+    if (!root) {
+      const url = URL.createObjectURL(blob)
+      progress(100)
+      return url // The reader owns and revokes this URL when it unmounts.
+    }
     await writeFile(root,path,blob)
     await writeJson(root,`pizarrasCompartidas/${hash}.json`,{complete:true,hash,size,fileName:reference.fileName})
     progress(100)

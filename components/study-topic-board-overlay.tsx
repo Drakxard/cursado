@@ -15,7 +15,7 @@ import { startVisibleTask } from '@/lib/client/visible-task'
 import { writeStudyBoardLocation } from '@/lib/study-location'
 
 export type StudyTopicBoardProps = {
-  boardId: string; name: string; rootHandle: FileSystemDirectoryHandle; onClose: () => void
+  boardId: string; name: string; rootHandle: FileSystemDirectoryHandle | null; onClose: () => void
   pdfReferences?: BoardPdfReference[]; cooperationSubjectId?: string; cooperationWeekNumber?: number; backLabel?: string
   sharedRoomId?: string
 }
@@ -32,7 +32,7 @@ export function StudyTopicBoardOverlay(props: StudyTopicBoardProps) {
   const [page, setPage] = useState<{ boardId: string; name: string } | null>(null)
   const [stack, setStack] = useState<Destination[]>([{ boardId: props.boardId, name: props.name, pdfReferences: props.pdfReferences, cooperationSubjectId: props.cooperationSubjectId, cooperationWeekNumber: props.cooperationWeekNumber }])
   const destination = useMemo(() => ({ ...stack[stack.length - 1]!, ...page }), [stack, page])
-  useEffect(() => { if (!delegate) writeStudyBoardLocation(destination) }, [delegate, destination])
+  useEffect(() => { if (!delegate && props.rootHandle) writeStudyBoardLocation(destination) }, [delegate, destination, props.rootHandle])
   useEffect(() => {
     if (delegate) return
     const overflow = document.body.style.overflow
@@ -144,6 +144,9 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
     saveQueue.current = result.then(value => { saveError.current = null; return value }, reason => { saveError.current = reason; setError(String(reason)) })
     return result
   }
+  const persist = (update: Parameters<typeof saveStudyBoard>[2]) => rootHandle
+    ? saveStudyBoard(rootHandle, boardId, update)
+    : Promise.resolve(live.current.initial ? Object.assign(live.current.initial.record, update) : undefined)
   const initialize = () => { const value = live.current.initial; if (value) send('init', { ...value.record, name, snapshot: value.snapshot, pdfReferences, shared:!!sharedRoomId }) }
   const focusBoard = () => frame.current?.focus()
   const insertDiagram = (file: File, source: string, rootFile?: File) => new Promise<void>((resolve, reject) => {
@@ -180,7 +183,7 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
     close(() => onNavigate({ boardId: id, name: reference.name, ...reference.topic }))
   }
   const refreshTasks = async () => {
-    if (document.hidden) return
+    if (document.hidden || !rootHandle) return
     try {
       const tasks = await readImportantTasks(rootHandle)
       send('countdowns', { tasks: Object.fromEntries(tasks.map(task => { const days = importantTaskProgress(task).remaining; return [task.id, { days, color: importantCountdownStyle(days).from }] })) })
@@ -224,12 +227,12 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
         if (data.type === 'study-board:ready') {
           setReady(true); setError(''); const report = data.report as MigrationReport | undefined, current = live.current.initial
           if (!sharedRoomId && report && current && current.record.status !== 'accepted' && migrationNeedsReview(report, current.approved)) setReview(report)
-          else if (report && current?.record.status !== 'accepted') void save(() => saveStudyBoard(rootHandle, boardId, { status: 'accepted', report })).catch(() => {})
+          else if (report && current?.record.status !== 'accepted') void save(() => persist({ status: 'accepted', report })).catch(() => {})
           focusBoard(); void refreshTasks()
         }
         if (data.type === 'study-board:checkpoint' && typeof data.draft === 'string') {
           const revision = Number.isInteger(data.revision) ? data.revision : dirtyRevision.current
-          void save(() => saveStudyBoard(rootHandle, boardId, { draft: data.draft, report: data.report, imported: !!data.imported })).then(() => {
+          void save(() => persist({ draft: data.draft, report: data.report, imported: !!data.imported })).then(() => {
             persistedRevision.current = Math.max(persistedRevision.current, revision)
             send('saved', { revision })
           }).catch(() => {})
@@ -269,7 +272,7 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
         if (reference) navigate(reference)
       }
       if (data.type === 'board-library:ready') {
-        event.source?.postMessage({ type: 'board-library:init', session, boardId, rootHandle, reference: isReader ? live.current.reader : null, readerVisible: live.current.readerVisible,
+        event.source?.postMessage({ type: 'board-library:init', session, boardId, rootHandle, memoryOnly: !rootHandle, reference: isReader ? live.current.reader : null, readerVisible: live.current.readerVisible,
           ...(isReader ? { ...readerContext.current, requestId: readerRequest.current, readingPosition: readerContext.current.readingPosition || positions.current.get(pdfKey(live.current.reader!)) } : {}) }, { targetOrigin: location.origin })
       }
       if (isReader && data.type === 'board-library:pin-position' && data.nodeId === readerContext.current.nodeId && data.pdfId === readerContext.current.pdfId && readerContext.current.canPin) {
@@ -318,13 +321,13 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
     try {
       await saveQueue.current
       if (saveError.current) throw saveError.current
-      await confirmStudyMigration(rootHandle, boardId, review)
+      if (rootHandle) await confirmStudyMigration(rootHandle, boardId, review)
       if (live.current.initial) live.current.initial.record.status = 'accepted'
       setReview(null)
     } catch (reason) { setError(String(reason)) }
   }
   async function cancel() {
-    try { await save(() => saveStudyBoard(rootHandle, boardId, { status: 'cancelled' })); close(onCancel) } catch (reason) { setError(String(reason)) }
+    try { await save(() => persist({ status: 'cancelled' })); close(onCancel) } catch (reason) { setError(String(reason)) }
   }
   function addVideo(event: React.FormEvent) {
     event.preventDefault()
@@ -358,12 +361,12 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
       </aside>}
     </div>
     {(!readerVisible || readerLoading) && <button aria-label={backLabel} title={backLabel} disabled={closing} onClick={() => close()} style={{ background: boardTheme === 'dark' ? '#191e27' : '#fff', color: boardTheme === 'dark' ? '#edf0f5' : '#374151', borderColor: boardTheme === 'dark' ? '#343c49' : '#e5e7eb', boxShadow: '0 1px 3px #00000014' }} className="absolute left-0 top-3 z-20 flex h-11 w-11 items-center justify-center rounded-xl border text-xl">{closing ? '…' : '←'}</button>}
-    {!readerVisible && <StudyBoardPages rootHandle={rootHandle} rootId={pagesRootId} boardId={boardId} disabled={!ready || closing} onSelect={page => close(() => onPage(page))} onDuplicate={action => close(() => { void action().catch(reason => { setClosing(false); setError(String(reason)) }) })} theme={boardTheme} onImages={mode => send('night-images', { mode })} onTheme={() => send('toggle-theme')} />}
+    {rootHandle && !readerVisible && <StudyBoardPages rootHandle={rootHandle} rootId={pagesRootId} boardId={boardId} disabled={!ready || closing} onSelect={page => close(() => onPage(page))} onDuplicate={action => close(() => { void action().catch(reason => { setClosing(false); setError(String(reason)) }) })} theme={boardTheme} onImages={mode => send('night-images', { mode })} onTheme={() => send('toggle-theme')} />}
     {menu && <div ref={addMenu} role="dialog" aria-label="Agregar a la pizarra" style={{ position: 'fixed', ...menuPosition, width: 192, boxSizing: 'border-box', maxWidth: 'calc(100vw - 16px)', overflowY: 'auto', background: boardTheme === 'dark' ? '#191e27' : '#fff', color: boardTheme === 'dark' ? '#edf0f5' : '#202020' }} className="absolute z-30 flex flex-col gap-1 rounded-xl border p-2 shadow-lg">
       <button className="rounded px-4 py-2 text-left hover:bg-slate-100" onClick={() => { files.current?.click(); setMenu(false) }}>Agrega material</button>
       <button className="rounded px-4 py-2 text-left hover:bg-slate-100" onClick={addTable}>Tabla</button>
       <button className="rounded px-4 py-2 text-left hover:bg-slate-100" onClick={() => { setUrlInput(true); setMenu(false) }}>Link Youtube</button>
-      <button className="rounded px-4 py-2 text-left hover:bg-slate-100" onClick={() => { setSplit(true); setAttachment(null); setMenu(false) }}>Biblioteca</button>
+      {rootHandle && <button className="rounded px-4 py-2 text-left hover:bg-slate-100" onClick={() => { setSplit(true); setAttachment(null); setMenu(false) }}>Biblioteca</button>}
     </div>}
     {urlInput && <form onSubmit={addVideo} className="absolute bottom-16 left-16 z-30 flex max-w-[85vw] gap-1 rounded-lg border bg-white p-2 shadow"><input autoFocus type="url" aria-label="Link YouTube" placeholder="Link de YouTube" value={url} onChange={event => setUrl(event.target.value)} className="min-w-0 rounded border px-2" /><button type="submit">Agregar</button><button type="button" aria-label="Cerrar enlace" onClick={() => setUrlInput(false)}>×</button></form>}
     <input ref={files} hidden type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.svg,.xlsx,.xlsm,.csv" onChange={event => { const selected = [...(event.target.files || [])]; event.target.value = ''; send('import-files', { files: selected }) }} />
