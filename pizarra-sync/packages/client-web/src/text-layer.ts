@@ -4074,8 +4074,9 @@ export class TextLayer {
       box.dataset.id = editing.id ?? "";
       box.style.left = `${editing.x * cam.scale + cam.x}px`;
       box.style.top = `${editing.y * cam.scale + cam.y}px`;
-      box.style.width = `${editing.el.offsetWidth}px`;
-      box.style.height = `${editing.el.offsetHeight}px`;
+      const visualScale = Number(editing.el.dataset.layoutScale ?? 1);
+      box.style.width = `${editing.el.offsetWidth * visualScale}px`;
+      box.style.height = `${editing.el.offsetHeight * visualScale}px`;
       box.classList.add("komu-text-resize-shape");
       box.classList.remove("komu-text-resize-stamp", "komu-text-resize-image", "komu-text-resize-stroke", "komu-text-resize-locked");
       box.classList.toggle("komu-text-resize-square", !!shapeDef(editing.shape)?.lockAspect);
@@ -4124,8 +4125,12 @@ export class TextLayer {
       box.dataset.id = id;
       box.style.left = el.style.left;
       box.style.top = el.style.top;
-      box.style.width = `${el.offsetWidth}px`;
-      box.style.height = `${el.offsetHeight}px`;
+      // Shortcut DOM boxes keep world-sized layout and apply zoom via transform.
+      // Chrome uses screen-sized layout, with fixed-size handles, so scale its
+      // dimensions without copying the element's transform onto the handles.
+      const visualScale = Number(el.dataset.layoutScale ?? 1);
+      box.style.width = `${el.offsetWidth * visualScale}px`;
+      box.style.height = `${el.offsetHeight * visualScale}px`;
       // A shape has free width×height → show the n/s (vertical) handles; text/sticky/image don't.
       box.classList.toggle("komu-text-resize-shape", el.classList.contains("shape"));
       // A stamp resizes uniformly (square) → corner handles only (hide the w/e side handles too).

@@ -1447,3 +1447,53 @@ test("areas: ink follows folding and reload while border adjustments retain memb
     expect(await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.branches.index.hidden.has("ink"))).toBe(false);
   } finally { await a.close(); }
 });
+
+
+for (const kind of ["pdf", "board", "shortcut", "text"] as const) {
+  test(`shortcut selection frame matches the displayed ${kind} through zoom, rotation and movement`, async ({ browser }) => {
+    const a = await connectPeer(browser, uniqueRoom(`shortcut-frame-${kind}`));
+    try {
+      await seed(a.page, [{
+        id: "access", x: 400, y: 300, width: 320, height: 62, shape: "rounded",
+        runs: [{ text: "Access" }], bg: "#eff6ff",
+        ...(kind === "text" ? {} : { study: { kind, reference: { fileName: "Access.pdf", boardId: "target", name: "Access" } } }),
+      }]);
+      await select(a.page, "access");
+      const assertFrame = async () => {
+        await expect.poll(async () => a.page.evaluate(() => {
+          const object = document.querySelector<HTMLElement>('.komu-text[data-id="access"]')!;
+          const frame = document.querySelector<HTMLElement>('.komu-text-resize[data-id="access"]')!;
+          const actual = object.getBoundingClientRect(), chrome = frame.getBoundingClientRect();
+          return Math.max(...(["x", "y", "width", "height"] as const).map(key => Math.abs(actual[key] - chrome[key])));
+        })).toBeLessThan(1);
+      };
+      for (const scale of [1, .1, .5, 2]) {
+        await a.page.evaluate(scale => {
+          const { stage, viewport } = (window as any).__komuboard.canvas;
+          stage.scale({ x: scale, y: scale }); stage.position({ x: 80, y: 80 }); viewport.scheduleSync(true);
+        }, scale);
+        await expect(a.page.locator(".text-layer")).not.toHaveAttribute("data-camera-motion");
+        await assertFrame();
+        await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("access").set("rotation", 30));
+        await assertFrame();
+        await a.page.evaluate(() => {
+          const layer = (window as any).__komuboard.canvas.textLayer;
+          layer.beginMove({ x: 400, y: 300 }); layer.moveTo({ x: 430, y: 320 });
+        });
+        await assertFrame();
+        await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.cancelMove());
+        await assertFrame();
+        await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("access").set("rotation", 0));
+      }
+      if (kind === "pdf" || kind === "text") {
+        await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.editOrCreate({ x: 410, y: 310 }));
+        await expect(editor(a.page)).toBeFocused();
+        await expect.poll(async () => a.page.evaluate(() => {
+          const editable = document.querySelector<HTMLElement>('.komu-text-editor')!.getBoundingClientRect();
+          const frame = document.querySelector<HTMLElement>('.komu-text-resize[data-id="access"]')!.getBoundingClientRect();
+          return Math.max(...(["x", "y", "width", "height"] as const).map(key => Math.abs(editable[key] - frame[key])));
+        })).toBeLessThan(1);
+      }
+    } finally { await a.close(); }
+  });
+}
