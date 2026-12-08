@@ -564,7 +564,10 @@ export class TextLayer {
       }
       for (const id of expanded) for (const child of this.branches.index.descendants(id))
         if (this.branches.isVisible(child)) changed.add(child);
-      if (changed.size) this.arrangeBranches(changed, attached);
+      if (changed.size) {
+        this.arrangeBranches(changed, attached);
+        this.opts.doc.transact(() => this.branches.saveAreas(), BRANCH_LAYOUT_ORIGIN);
+      }
       this.flushBranchLayoutsSoon();
     };
     this.objects.observeDeep(this.observer);
@@ -743,7 +746,7 @@ export class TextLayer {
     };
     const place = (parent: string): void => {
       if (!this.branches.isVisible(parent) || index.collapsed.has(parent)) return;
-      const rows = [...(index.children.get(parent) ?? [])].filter(id => this.branches.isVisible(id));
+      const rows = [...(index.children.get(parent) ?? [])].filter(id => this.branches.isVisible(id) && !index.spatial.has(id));
       const p = changed.has(parent) ? rect(parent) : null;
       if (p) for (const child of rows) {
         const r = rect(child);
@@ -2122,7 +2125,9 @@ export class TextLayer {
     const children = this.branches.index.children.get(id) ?? [];
     const open = children.length > 0 && !this.branches.index.collapsed.has(id);
     this.opts.doc.transact(() => {
+      this.branches.saveAreas();
       map.set("branchEnabled", true);
+      if (open) map.set("branchAreaContents", [...this.branches.index.children.get(id!) ?? []]);
       map.set("branchCollapsed", open);
     });
     if (!children.length) {
@@ -3302,7 +3307,11 @@ export class TextLayer {
     this.rerouteBoundConnectors(); // …and re-paint the visible DOM connectors so they follow too
     const ids = [...this.selected], root = this.branches.index.groupRoots.get(ids[0]!);
     const single = ids.length === 1 ? ids[0] : root && ids.every(id => this.branches.index.groupRoots.get(id) === root) ? root : undefined;
-    const moving = single ? this.branchBounds(single) : null;
+    const boxes = ids.flatMap(id => { const r = this.branchBounds(id); return r ? [r] : []; });
+    const left = Math.min(...boxes.map(r => r.x)), top = Math.min(...boxes.map(r => r.y));
+    const moving = boxes.length ? { x: left, y: top,
+      width: Math.max(...boxes.map(r => r.x + r.width)) - left,
+      height: Math.max(...boxes.map(r => r.y + r.height)) - top } : null;
     if (this.branchMoveIds.size) {
       this.branches.updateDragConnections(this.selected, this.branchMoveIds);
       this.branches.dragOver(world, this.branchMoveIds, moving ?? undefined, single);
@@ -3344,7 +3353,11 @@ export class TextLayer {
       // One transaction → one undo step for a mixed move. Connectors commit specially (a bound end
       // detaches to a free point unless its shape moves too); everything else offsets via translateObjects.
       this.opts.doc.transact(() => {
-        for (const id of this.branches.folded) this.objects.get(id)?.set("branchCollapsed",true);
+        this.branches.saveAreas();
+        for (const id of this.branches.folded) {
+          this.objects.get(id)?.set("branchAreaContents", [...this.branches.index.children.get(id) ?? []]);
+          this.objects.get(id)?.set("branchCollapsed", true);
+        }
         const others: string[] = [];
         const moving = this.branchMoveIds.size ? this.branchMoveIds : this.selected;
         for (const id of moving) {
@@ -3360,6 +3373,7 @@ export class TextLayer {
           const object = this.readObj(id);
           if (object && object.type !== "connector") this.branches.associate(id);
         }
+        this.branches.saveAreas();
       });
     }
     this.opts.awareness.setLocalStateField("drag", null);

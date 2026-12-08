@@ -43,8 +43,6 @@ export class BranchLayer {
   exporting = false;
   private highlighted?: HTMLElement;
   private readonly buttons = new Map<string, HTMLButtonElement>();
-  private dragHover: string | undefined;
-  private dragTimer: ReturnType<typeof setTimeout> | undefined;
   private dropTarget: string | undefined;
   private dragActive = false;
   /** Drag expansion is local preview until a destination is committed. */
@@ -54,18 +52,42 @@ export class BranchLayer {
   private dragRect?: BranchRect;
   private dragMoving = new Set<string>();
 
+  /** Saved space never shrinks when its contents are rearranged or folded. */
+  area(id: string): BranchRect | null {
+    const host = this.host.bounds(id);
+    if (!host) return null;
+    const saved = objectsMap(this.host.doc).get(id)?.get("branchArea") as BranchRect | undefined;
+    const rows = (this.index.children.get(id) ?? []).filter(child => !this.dragMoving.has(child))
+      .flatMap(child => { const r = this.host.bounds(child); return r ? [r] : []; });
+    if (saved && [saved.x, saved.y, saved.width, saved.height].every(Number.isFinite) && saved.width > 0 && saved.height > 0)
+      rows.push({ ...saved, x: host.x + saved.x + 72, y: host.y + saved.y + 72,
+        width: Math.max(0, saved.width - 144), height: Math.max(0, saved.height - 144) });
+    if (this.draft?.parent === id) rows.push(this.draft.rect);
+    if (!rows.length) return null;
+    const x = Math.min(...rows.map(r => r.x)) - 72, y = Math.min(...rows.map(r => r.y)) - 72;
+    return { x, y, width: Math.max(320, Math.max(...rows.map(r => r.x + r.width)) + 72 - x),
+      height: Math.max(180, Math.max(...rows.map(r => r.y + r.height)) + 72 - y) };
+  }
+
+  saveAreas(): void {
+    this.sync();
+    for (const id of this.index.enabled) {
+      const map = objectsMap(this.host.doc).get(id), host = this.host.bounds(id), area = this.area(id);
+      if (!map || map.get("locked") === true || !host || !area || this.index.collapsed.has(id)) continue;
+      const next = { ...area, x: area.x - host.x, y: area.y - host.y };
+      if (JSON.stringify(map.get("branchArea")) !== JSON.stringify(next)) map.set("branchArea", next);
+    }
+  }
+
   private targetAt(rect: BranchRect, moving: Set<string>): string | undefined {
-    const pad = 32 / Math.max(.01, this.host.camera().scale);
     let target: string | undefined, best = Infinity;
-    for (const id of [...objectsMap(this.host.doc).keys()].sort()) {
-      if (!this.index.enabled.has(id) || !this.acceptsChildren(id, moving)) continue;
-      const r = this.host.bounds(id);
-      if (!r) continue;
-      // A generous screen-space margin lets objects approach the toggle at any zoom.
-      const x = r.x + r.width + 5, y = r.y + r.height / 2 - 14;
-      if (rect.x + rect.width < x - pad || rect.x > x + 24 + pad ||
-          rect.y + rect.height < y - pad || rect.y > y + 28 + pad) continue;
-      const score = Math.hypot(rect.x + rect.width / 2 - x - 12, rect.y + rect.height / 2 - y - 14);
+    const center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    for (const id of [...this.index.enabled].sort()) {
+      if (!this.acceptsChildren(id, moving) || this.index.collapsed.has(id) || this.folded.has(id)) continue;
+      const area = this.area(id);
+      if (!area || center.x < area.x || center.x > area.x + area.width ||
+          center.y < area.y || center.y > area.y + area.height) continue;
+      const score = area.width * area.height;
       if (score < best) { best = score; target = id; }
     }
     return target;
@@ -89,27 +111,11 @@ export class BranchLayer {
     this.dragRect = rect;
     this.dragMoving = new Set(moving);
     const target = rect ? this.targetAt(rect, moving) : undefined;
-    if (target !== this.dragHover) {
-      clearTimeout(this.dragTimer);
-      this.dragHover = target;
-      if (target) {
-        const id = target;
-        this.dragTimer = setTimeout(() => {
-          this.dragTimer = undefined;
-          if (this.dragHover === id && this.host.isDragging() && this.dragRect &&
-              this.targetAt(this.dragRect, this.dragMoving) === id && this.index.children.get(id)?.length)
-            this.host.expand(id);
-        }, 450);
-      }
-    }
     // Never retain a target after leaving its actual hit area.
     this.dropTarget = target;
   }
 
   endDrag(): void {
-    clearTimeout(this.dragTimer);
-    this.dragTimer = undefined;
-    this.dragHover = undefined;
     this.dropTarget = undefined;
     this.dragActive = false;
     this.expanded.clear();
@@ -187,29 +193,6 @@ export class BranchLayer {
     if (map?.get("locked") !== true) map?.set("branchMode", mode);
   }
 
-  /** Distance to the sibling column, excluding the entire moving subtree. */
-  private distance(parent: string, point: { x: number; y: number }, exclude: Set<string>): number {
-    const rows = (this.index.children.get(parent) ?? [])
-      .filter((id) => !exclude.has(id) && !this.detached.has(id) && this.isVisible(id))
-      .flatMap((id) => {
-        const r = this.host.bounds(id);
-        return r ? [r] : [];
-      });
-    const p = this.host.bounds(parent);
-    if (!p) return Infinity;
-    const x = rows.length
-      ? Math.min(...rows.map((r) => r.x))
-      : p.x + p.width + 170;
-    const top = rows.length ? Math.min(...rows.map((r) => r.y)) : p.y;
-    const bottom = rows.length
-      ? Math.max(...rows.map((r) => r.y + r.height))
-      : p.y + Math.max(32, p.height);
-    return Math.hypot(
-      Math.max(0, Math.abs(point.x - x) - 16),
-      Math.max(0, top - point.y, point.y - bottom),
-    );
-  }
-
   preview(_point?: { x: number; y: number }, _id?: string): void {
     this.candidate = this.dragActive ? this.dropTarget : undefined;
     this.layout();
@@ -220,14 +203,10 @@ export class BranchLayer {
     for (const id of selected) {
       const parent = this.index.parents.get(id);
       if (!parent || moving.has(parent) || this.detached.has(id)) continue;
-      const r = this.host.bounds(id), p = this.host.bounds(parent);
-      const rows = (this.index.children.get(parent) ?? []).filter(child => !moving.has(child))
-        .flatMap(child => { const rect = this.host.bounds(child); return rect ? [rect] : []; });
-      if (r && p && (r.x < p.x + p.width + 34 ||
-        r.y < Math.min(p.y, ...rows.map(row => row.y)) - 160 ||
-        r.y > Math.max(p.y, ...rows.map(row => row.y)) + 160 ||
-        this.distance(parent, r, moving) > 200))
-        this.detached.add(id);
+      const r = this.host.bounds(id), area = this.area(parent);
+      // An extra exit margin permits adjustments along all four borders.
+      if (r && area && (r.x + r.width < area.x - 96 || r.x > area.x + area.width + 96 ||
+          r.y + r.height < area.y - 96 || r.y > area.y + area.height + 96)) this.detached.add(id);
     }
   }
 
@@ -237,12 +216,11 @@ export class BranchLayer {
     const parent = this.index.parents.get(id);
     // Commit precisely the destination shown during the last drag update.
     const exclude = this.index.descendants(id); exclude.add(id);
-    const actual = this.dragRect ? this.targetAt(r, new Set([...this.dragMoving, ...exclude])) : undefined;
+    const actual = this.dragRect ? this.targetAt(this.dragRect, new Set([...this.dragMoving, ...exclude])) : undefined;
     const target = actual === this.dropTarget && actual && this.acceptsChildren(actual, exclude) ? actual : undefined;
     if (target && target !== parent) {
-      if (setBranchParent(this.host.doc, id, target)) objectsMap(this.host.doc).get(target)?.set("branchCollapsed", false);
+      setBranchParent(this.host.doc, id, target);
     }
-    else if (target === parent && target) objectsMap(this.host.doc).get(target)?.set("branchCollapsed", false);
     else if (!target && parent && this.detached.has(id)) setBranchParent(this.host.doc, id);
     if (target) {
       // Persist only the preview-expanded path leading to the chosen destination.
@@ -261,6 +239,7 @@ export class BranchLayer {
     const screen = (x: number, y: number) => `${x * scale + cx} ${y * scale + cy}`;
     const paths: SVGPathElement[] = [],
       buttons: HTMLButtonElement[] = [];
+    const areas: SVGRectElement[] = [];
     this.highlighted?.classList.remove("branch-association-candidate");
     this.highlighted = this.candidate
       ? (this.host.root.querySelector<HTMLElement>(`[data-id="${CSS.escape(this.candidate)}"]`) ??
@@ -273,7 +252,19 @@ export class BranchLayer {
       const p = this.host.bounds(id);
       if (!p) continue;
       const collapsed = this.index.collapsed.has(id) || this.folded.has(id);
-      const children = (this.index.children.get(id) ?? []).filter((child) => this.isVisible(child) && !this.detached.has(child));
+      const area = !collapsed ? this.area(id) : null;
+      if (area && !this.exporting) {
+        const box = document.createElementNS(this.svg.namespaceURI, "rect") as SVGRectElement;
+        box.dataset.branchArea = id;
+        box.setAttribute("x", String(area.x * scale + cx));
+        box.setAttribute("y", String(area.y * scale + cy));
+        box.setAttribute("width", String(area.width * scale));
+        box.setAttribute("height", String(area.height * scale));
+        box.classList.add("branch-area");
+        box.classList.toggle("candidate", this.candidate === id);
+        areas.push(box);
+      }
+      const children = (this.index.children.get(id) ?? []).filter((child) => this.isVisible(child) && !this.detached.has(child) && !this.index.spatial.has(child));
       const rows = children.flatMap((child) => {
         const r = this.host.bounds(child);
         return r ? [r] : [];
@@ -345,7 +336,7 @@ export class BranchLayer {
       button.type = "button";
       button.className = "branch-toggle";
       button.dataset.branchToggle = id;
-      const open = !collapsed && rows.length > 0;
+      const open = !collapsed && ((this.index.children.get(id)?.length ?? 0) > 0 || this.draft?.parent === id);
       button.textContent = open ? "<" : ">";
       button.setAttribute("aria-label", open ? "Compactar rama" : "Expandir rama");
       button.setAttribute("aria-expanded", String(open));
@@ -355,7 +346,7 @@ export class BranchLayer {
       button.disabled = objectsMap(this.host.doc).get(id)?.get("locked") === true;
       buttons.push(button);
     }
-    this.svg.replaceChildren(...paths);
+    this.svg.replaceChildren(...areas, ...paths);
     const seen = new Set(buttons);
     for (const [id, button] of this.buttons) if (!seen.has(button)) {
       button.remove(); this.buttons.delete(id);

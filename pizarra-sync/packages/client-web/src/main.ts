@@ -958,8 +958,9 @@ const shortcutsDialog = createDialog({
     `<div class="kbd-row"><span data-i18n="shortcuts.lockUnlock">Lock / unlock (toggle)</span><span><kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">L</kbd></span></div>` +
     '<div class="kbd-row"><span data-i18n="shortcuts.rotate">Rotate (±15° / ±90° with Shift)</span><span><kbd class="kbd">[</kbd> / <kbd class="kbd">]</kbd></span></div>' +
     '<div class="kbd-row"><span data-i18n="shortcuts.navigate">Navigate adjacent elements (tree: siblings / parent / child)</span><span><kbd class="kbd">←</kbd> <kbd class="kbd">↑</kbd> <kbd class="kbd">↓</kbd> <kbd class="kbd">→</kbd></span></div>' +
+    `<div class="kbd-row"><span data-i18n="shortcuts.detachBranch">Detach selection</span><span><kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">Enter</kbd></span></div>` +
     '<div class="kbd-row"><span data-i18n="shortcuts.createSibling">Create sibling node</span><kbd class="kbd">Enter</kbd></div>' +
-    `<div class="kbd-row"><span data-i18n="shortcuts.createChild">Create child node</span><span><kbd class="kbd">Tab</kbd> / <kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">Enter</kbd></span></div>` +
+    `<div class="kbd-row"><span data-i18n="shortcuts.createChild">Create child node</span><kbd class="kbd">Tab</kbd></div>` +
     `<div class="kbd-row"><span data-i18n="shortcuts.zorder">Bring to front / send to back</span><span><kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">]</kbd> / <kbd class="kbd">[</kbd></span></div>` +
     `<div class="kbd-row"><span data-i18n="common.undo">Undo</span><span><kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">Z</kbd></span></div>` +
     `<div class="kbd-row"><span data-i18n="common.redo">Redo</span><span><kbd class="kbd">${MOD_KEY}</kbd> <kbd class="kbd">${SHIFT_KEY}</kbd> <kbd class="kbd">Z</kbd></span></div>` +
@@ -1003,7 +1004,7 @@ window.addEventListener("keydown", (e) => {
   }
   if (isTyping(e.target)) return;
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.repeat && !document.querySelector(".vr-root")) {
-    e.preventDefault(); canvas.createBranchChildSelection(); return;
+    e.preventDefault(); canvas.detachBranchSelection(); return;
   }
   // VR mode owns the keyboard while its scene is up (vr/vr-mode.ts): its handler drives the VR
   // tools, A-Frame's wasd-controls handle movement, and only ⌘Z/⌘⇧Z/⌘Y should land here (undo on

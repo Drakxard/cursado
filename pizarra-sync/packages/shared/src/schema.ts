@@ -24,6 +24,12 @@ export interface BranchNode {
   branchEnabled?: boolean;
   branchCollapsed?: boolean;
   branchParent?: string;
+  /** Content area relative to the host's origin; preserved when folding and moving. */
+  branchArea?: { x: number; y: number; width: number; height: number };
+  /** Explicitly released content must not be recaptured by the same area. */
+  branchDetachedFrom?: string[];
+  /** Freeze spatial membership while folded. */
+  branchAreaContents?: string[];
   /** Source PDF and reading position belonging to this topic, independently of other nodes. */
   branchPdfPosition?: { pdfId: string; hash: string };
   branchMode?: "block" | "implication";
@@ -420,6 +426,13 @@ export function cloneObject(
   idMap?: ReadonlyMap<string, string>,
 ): BoardObject {
   obj = { ...obj };
+  if (obj.branchArea) obj.branchArea = { ...obj.branchArea };
+  if (obj.branchAreaContents) obj.branchAreaContents = obj.branchAreaContents.flatMap(member => {
+    const mapped = idMap?.get(member); return mapped ? [mapped] : [];
+  });
+  if (obj.branchDetachedFrom) obj.branchDetachedFrom = obj.branchDetachedFrom.flatMap(parent => {
+    const mapped = idMap?.get(parent); return mapped ? [mapped] : [];
+  });
   if (obj.branchParent) {
     const parent = idMap?.get(obj.branchParent);
     if (parent) obj.branchParent = parent;
@@ -905,6 +918,13 @@ export function readObject(m: Y.Map<unknown>): BoardObject | null {
   if (m.get("locked") === true) obj.locked = true;
   if (m.get("branchEnabled") === true) obj.branchEnabled = true;
   if (m.get("branchCollapsed") === true) obj.branchCollapsed = true;
+  const area = m.get("branchArea") as BranchNode["branchArea"];
+  if (area && [area.x, area.y, area.width, area.height].every(Number.isFinite) && area.width > 0 && area.height > 0)
+    obj.branchArea = { ...area };
+  const contents = m.get("branchAreaContents");
+  if (Array.isArray(contents)) obj.branchAreaContents = contents.filter((id): id is string => typeof id === "string");
+  const detached = m.get("branchDetachedFrom");
+  if (Array.isArray(detached)) obj.branchDetachedFrom = detached.filter((id): id is string => typeof id === "string");
   const autoShift = m.get("branchAutoShift");
   if (typeof autoShift === "number" && Number.isFinite(autoShift)) obj.branchAutoShift = autoShift;
   const parent = m.get("branchParent"), mode = m.get("branchMode");
@@ -918,6 +938,9 @@ export function readObject(m: Y.Map<unknown>): BoardObject | null {
 }
 
 function writeBranchFields(m: Y.Map<unknown>, obj: BranchNode): void {
+  if (obj.branchArea) m.set("branchArea", obj.branchArea);
+  if (obj.branchAreaContents) m.set("branchAreaContents", obj.branchAreaContents);
+  if (obj.branchDetachedFrom?.length) m.set("branchDetachedFrom", obj.branchDetachedFrom);
   if (obj.branchEnabled) m.set("branchEnabled", true);
   if (obj.branchCollapsed) m.set("branchCollapsed", true);
   if (obj.branchParent) m.set("branchParent", obj.branchParent);

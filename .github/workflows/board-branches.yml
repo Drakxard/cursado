@@ -1,4 +1,4 @@
-name: Arboles de pizarra - navegacion y atajos
+name: Pizarra - areas, ramas y atajos
 
 on:
   push:
@@ -41,13 +41,13 @@ jobs:
       - run: npm ci --no-audit --no-fund
         working-directory: pizarraproyecto-main
       - run: pnpm --filter @komuboard/shared typecheck
-      - run: pnpm --filter @komuboard/shared exec vitest run src/branches.test.ts
+      - run: pnpm --filter @komuboard/shared test
       - run: pnpm --filter @komuboard/client-web typecheck
       - run: pnpm --filter @komuboard/client-web build
         env:
           VITE_WORKER_HOST: 127.0.0.1:8787
       - run: pnpm exec playwright install --with-deps chromium
-      - name: Activacion explicita, imagenes altas, reapertura, sincronizacion y deshacer
+      - name: Areas abiertas, trazos, seleccion multiple, guardado y deshacer
         run: pnpm exec playwright test --config playwright.branches.config.ts --reporter=list,html
       - uses: actions/upload-artifact@v4
         if: always()

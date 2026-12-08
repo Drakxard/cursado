@@ -293,6 +293,7 @@ const dict: Record<string, string> = {
   "shortcuts.lockUnlock": "Bloquear / desbloquear (alternar)",
   "shortcuts.rotate": "Rotar (±15° / ±90° con Shift)",
   "shortcuts.navigate": "Navegar elementos (árbol: hermanos / padre / hijo)",
+  "shortcuts.detachBranch": "Desvincular selecci\u00f3n",
   "shortcuts.createChild": "Crear nodo descendiente",
   "shortcuts.createSibling": "Crear nodo hermano",
   "shortcuts.zorder": "Traer al frente / enviar al fondo",

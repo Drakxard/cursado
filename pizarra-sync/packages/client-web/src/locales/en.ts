@@ -295,6 +295,7 @@ const dict: Record<string, string> = {
   "shortcuts.lockUnlock": "Lock / unlock (toggle)",
   "shortcuts.rotate": "Rotate (±15° / ±90° with Shift)",
   "shortcuts.navigate": "Navigate adjacent elements (tree: siblings / parent / child)",
+  "shortcuts.detachBranch": "Detach selection",
   "shortcuts.createChild": "Create child node",
   "shortcuts.createSibling": "Create sibling node",
   "shortcuts.zorder": "Bring to front / send to back",

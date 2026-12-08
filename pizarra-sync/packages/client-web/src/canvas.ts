@@ -29,6 +29,7 @@ import {
   setConnectorEnds,
   setConnectorStyle,
   setLocked,
+  setBranchParent,
   sideMidpoint,
   translateObjects,
   ungroupObjects,
@@ -2072,6 +2073,14 @@ export class BoardCanvas {
     if (ids.length === 1) this.textLayer.createBranchChild(ids[0]!);
   }
 
+  detachBranchSelection(): void {
+    const index = this.textLayer.branches.index;
+    const selected = new Set(this.selectionIds().map(id => index.groupRoots.get(id) ?? id));
+    this.opts.doc.transact(() => {
+      for (const id of selected) if (index.parents.has(id)) setBranchParent(this.opts.doc, id);
+    });
+  }
+
   studyBranchContext() {
     const index = this.textLayer.branches.index;
     return { selected: [...new Set(this.textLayer.studyContextIds().map(id => index.groupRoots.get(id) ?? id))], index };
@@ -2095,7 +2104,7 @@ export class BoardCanvas {
     if (ids.length !== 1) return false;
     const id = ids[0]!, index = this.textLayer.branches.index;
     const parent = index.parents.get(id), map = this.objects.get(id);
-    if ((!parent && !index.enabled.has(id)) || !map || map.get("locked") === true ||
+    if ((kind === "sibling" && !parent && !index.enabled.has(id)) || !map || map.get("locked") === true ||
       map.get("type") === "connector" || !this.textLayer.branches.isVisible(id)) return false;
     const target = kind === "sibling" ? parent : id;
     if (!target || this.objects.get(target)?.get("locked") === true) return false;

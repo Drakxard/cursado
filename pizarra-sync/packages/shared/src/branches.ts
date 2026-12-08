@@ -10,6 +10,8 @@ export class BranchIndex {
   readonly hidden = new Set<string>();
   readonly enabled = new Set<string>();
   readonly collapsed = new Set<string>();
+  /** Spatial contents follow the tree but remain freely arranged within their area. */
+  readonly spatial = new Set<string>();
   /** Image groups occupy one tree row while retaining their original image objects. */
   readonly groupRoots = new Map<string, string>();
   readonly groupMembers = new Map<string, string[]>();
@@ -45,6 +47,41 @@ export class BranchIndex {
     }
     for (const id of folded) this.collapsed.add(id);
     for (const id of expanded) this.collapsed.delete(id);
+    // Areas are relative to their host. Membership is derived, including ink drawn later,
+    // so there is no need to attach every individual stroke to a parent.
+    const areas = [...objects].flatMap(([id, map]) => {
+      const area = map.get("branchArea") as BranchNode["branchArea"];
+      const x = map.get("x"), y = map.get("y");
+      return area && typeof x === "number" && typeof y === "number" &&
+        [area.x, area.y, area.width, area.height].every(Number.isFinite) && area.width > 0 && area.height > 0
+        ? [{ id, x: x + area.x, y: y + area.y, width: area.width, height: area.height }] : [];
+    }).sort((a, b) => a.width * a.height - b.width * b.height || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const [id, map] of objects) {
+      if (this.parents.has(id) || this.enabled.has(id) || map.get("type") === "connector") continue;
+      const points = map.get("points"), excluded = map.get("branchDetachedFrom");
+      let x = map.get("x"), y = map.get("y");
+      if (Array.isArray(points) && points.length >= 2 && points.every(Number.isFinite)) {
+        let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+        for (let i = 0; i + 1 < points.length; i += 2) {
+          left = Math.min(left, points[i]); right = Math.max(right, points[i]);
+          top = Math.min(top, points[i + 1]); bottom = Math.max(bottom, points[i + 1]);
+        }
+        x = (left + right) / 2; y = (top + bottom) / 2;
+      } else {
+        const width = map.get("width"), height = map.get("height");
+        if (typeof x === "number") x += typeof width === "number" ? width / 2 : 0;
+        if (typeof y === "number") y += typeof height === "number" ? height / 2 : 0;
+      }
+      if (typeof x !== "number" || typeof y !== "number") continue;
+      const area = areas.find(a => {
+        const contents = objects.get(a.id)?.get("branchAreaContents");
+        const folded = objects.get(a.id)?.get("branchCollapsed") === true;
+        return a.id !== id && !(Array.isArray(excluded) && excluded.includes(a.id)) &&
+          (!folded || (Array.isArray(contents) && contents.includes(id))) &&
+          x >= a.x && x <= a.x + a.width && y >= a.y && y <= a.y + a.height;
+      });
+      if (area) { this.parents.set(id, area.id); this.spatial.add(id); }
+    }
     for (const [root, members] of this.groupMembers) {
       const parent = members.map(id => this.parents.get(id)).find(id => id && !members.includes(id));
       if (parent) this.parents.set(root, this.groupRoots.get(parent) ?? parent);
@@ -79,7 +116,7 @@ export class BranchIndex {
       children.push(id);
       this.children.set(parent, children);
       this.enabled.add(parent);
-      this.enabled.add(id);
+      if (!this.spatial.has(id)) this.enabled.add(id);
     }
     for (const [id, root] of this.groupRoots) if (id !== root) this.enabled.delete(id);
     const stack: [string, boolean][] = [...objects.keys()]
@@ -156,7 +193,20 @@ export function setBranchParent(doc: Y.Doc, id: string, parent?: string): boolea
       node.set("branchParent", parent);
       node.set("branchEnabled", true);
       objects.get(parent)!.set("branchEnabled", true);
-    } else node.delete("branchParent");
+      const excluded = node.get("branchDetachedFrom");
+      if (Array.isArray(excluded)) node.set("branchDetachedFrom", excluded.filter(id => id !== parent));
+    } else {
+      const oldParent = index.parents.get(id);
+      const ancestors: string[] = [];
+      let at = oldParent;
+      while (at) { ancestors.push(at); at = index.parents.get(at); }
+      if (oldParent) for (const member of members) {
+        const map = objects.get(member)!;
+        const excluded = map.get("branchDetachedFrom");
+        map.set("branchDetachedFrom", [...new Set([...(Array.isArray(excluded) ? excluded : []), ...ancestors])]);
+      }
+      node.delete("branchParent");
+    }
   });
   return true;
 }

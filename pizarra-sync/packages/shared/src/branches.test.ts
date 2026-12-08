@@ -223,3 +223,58 @@ describe("editable outline branches", () => {
     expect(new BranchIndex(doc).hidden.has("sticker")).toBe(false);
   });
 });
+
+
+describe("saved branch areas", () => {
+  function areaFixture() {
+    const doc = fixture(), root = objectsMap(doc).get("root")!;
+    root.set("branchArea", { x: 200, y: -60, width: 400, height: 300 });
+    const ink = (id: string, x: number, y: number) => addObject(doc, {
+      id, type: "stroke", points: [x, y, x + 20, y + 10], color: "#000",
+      width: 2, opacity: 1, style: "solid", authorId: "test",
+    });
+    ink("ink", 350, 120);
+    return { doc, root, ink };
+  }
+  it("captures new ink spatially without writing parent links or adding node controls", () => {
+    const { doc } = areaFixture(), before = objectsMap(doc).toJSON();
+    const index = new BranchIndex(doc);
+    expect(index.parents.get("ink")).toBe("root");
+    expect(index.descendants("root").has("ink")).toBe(true);
+    expect(index.enabled.has("ink")).toBe(false);
+    expect(objectsMap(doc).toJSON()).toEqual(before);
+    translateObjects(doc, ["root", ...index.descendants("root")], 500, 200);
+    expect(new BranchIndex(doc).parents.get("ink")).toBe("root");
+    expect(objectsMap(doc).get("root")!.get("branchArea")).toEqual({ x: 200, y: -60, width: 400, height: 300 });
+  });
+  it("freezes folded contents, round-trips areas and keeps ink drawn outside a closed branch visible", () => {
+    const { doc, root, ink } = areaFixture();
+    root.set("branchAreaContents", [...new BranchIndex(doc).children.get("root") ?? []]);
+    root.set("branchCollapsed", true);
+    ink("new-ink", 360, 130);
+    const saved = new Y.Doc(); Y.applyUpdate(saved, Y.encodeStateAsUpdate(doc));
+    const index = new BranchIndex(saved);
+    expect(index.hidden.has("ink")).toBe(true);
+    expect(index.hidden.has("new-ink")).toBe(false);
+    expect(readObject(objectsMap(saved).get("root")!)?.branchArea).toEqual(root.get("branchArea"));
+    expect(readObject(objectsMap(saved).get("root")!)?.branchAreaContents).toContain("ink");
+  });
+  it("explicit detach survives spatial capture and undo restores membership", () => {
+    const { doc } = areaFixture();
+    const undo = new Y.UndoManager(objectsMap(doc), { captureTimeout: 0 });
+    expect(setBranchParent(doc, "ink")).toBe(true);
+    expect(new BranchIndex(doc).parents.has("ink")).toBe(false);
+    undo.undo();
+    expect(new BranchIndex(doc).parents.get("ink")).toBe("root");
+    undo.redo();
+    expect(new BranchIndex(doc).parents.has("ink")).toBe(false);
+  });
+  it("copies relative areas and remaps frozen contents and exclusions", () => {
+    const { doc } = areaFixture();
+    objectsMap(doc).get("root")!.set("branchAreaContents", ["ink"]);
+    const copy = cloneObject(readObject(objectsMap(doc).get("root")!)!, "copy", "test", 800, 300,
+      new Map([["ink", "copy-ink"]]));
+    expect(copy.branchAreaContents).toEqual(["copy-ink"]);
+    expect(copy.branchArea).toEqual({ x: 200, y: -60, width: 400, height: 300 });
+  });
+});

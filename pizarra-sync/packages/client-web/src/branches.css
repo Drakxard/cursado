@@ -11,6 +11,18 @@
   overflow: visible;
   color: var(--ink, #202124);
 }
+.branch-area {
+  fill: #38bdf805;
+  stroke: #94a3b866;
+  stroke-width: 1;
+  stroke-dasharray: 8 6;
+  pointer-events: none;
+}
+.branch-area.candidate {
+  fill: #38bdf818;
+  stroke: #38bdf8;
+  stroke-width: 2;
+}
 .branch-controls {
   z-index: 3;
 }
