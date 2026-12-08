@@ -35,6 +35,8 @@ export interface BranchNode {
   branchMode?: "block" | "implication";
   /** Horizontal clearance added by layout, separate from the user's placement. */
   branchAutoShift?: number;
+  /** Reversible layout offsets, keyed by the expansion that caused them. */
+  branchLayoutShifts?: Record<string, { dx: number; dy: number }>;
 }
 
 export interface StrokeObject extends BranchNode {
@@ -426,6 +428,9 @@ export function cloneObject(
   idMap?: ReadonlyMap<string, string>,
 ): BoardObject {
   obj = { ...obj };
+  if (obj.branchLayoutShifts) obj.branchLayoutShifts = Object.fromEntries(Object.entries(obj.branchLayoutShifts).flatMap(([source, shift]) => {
+    const mapped = idMap?.get(source); return mapped ? [[mapped, { ...shift }]] : [];
+  }));
   if (obj.branchArea) obj.branchArea = { ...obj.branchArea };
   if (obj.branchAreaContents) obj.branchAreaContents = obj.branchAreaContents.flatMap(member => {
     const mapped = idMap?.get(member); return mapped ? [mapped] : [];
@@ -925,6 +930,13 @@ export function readObject(m: Y.Map<unknown>): BoardObject | null {
   if (Array.isArray(contents)) obj.branchAreaContents = contents.filter((id): id is string => typeof id === "string");
   const detached = m.get("branchDetachedFrom");
   if (Array.isArray(detached)) obj.branchDetachedFrom = detached.filter((id): id is string => typeof id === "string");
+  const shifts = m.get("branchLayoutShifts");
+  if (shifts && typeof shifts === "object" && !Array.isArray(shifts)) {
+    obj.branchLayoutShifts = Object.fromEntries(Object.entries(shifts).filter((entry): entry is [string, { dx: number; dy: number }] => {
+      const shift = entry[1] as { dx?: number; dy?: number } | null;
+      return !!shift && Number.isFinite(shift.dx) && Number.isFinite(shift.dy);
+    }));
+  }
   const autoShift = m.get("branchAutoShift");
   if (typeof autoShift === "number" && Number.isFinite(autoShift)) obj.branchAutoShift = autoShift;
   const parent = m.get("branchParent"), mode = m.get("branchMode");
@@ -938,6 +950,7 @@ export function readObject(m: Y.Map<unknown>): BoardObject | null {
 }
 
 function writeBranchFields(m: Y.Map<unknown>, obj: BranchNode): void {
+  if (obj.branchLayoutShifts) m.set("branchLayoutShifts", obj.branchLayoutShifts);
   if (obj.branchArea) m.set("branchArea", obj.branchArea);
   if (obj.branchAreaContents) m.set("branchAreaContents", obj.branchAreaContents);
   if (obj.branchDetachedFrom?.length) m.set("branchDetachedFrom", obj.branchDetachedFrom);

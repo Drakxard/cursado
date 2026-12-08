@@ -528,7 +528,7 @@ export class TextLayer {
     this.observer = (events, transaction): void => {
       // Only the author of a structural/content change may resolve its collisions.
       // Rendering, remote updates, undo and manual movement never write layout transactions.
-      const changed = new Set<string>(), attached = new Set<string>(), expanded = new Set<string>();
+      const changed = new Set<string>(), attached = new Set<string>(), expanded = new Set<string>(), collapsed = new Set<string>();
       const previous = new Map<string, { width: number; height: number }>();
       if (transaction.local && transaction.origin === null && !this.arrangingBranches) {
         for (const event of events) {
@@ -546,6 +546,7 @@ export class TextLayer {
             changed.add(id); attached.add(id);
           }
           if (event.changes.keys.has("branchCollapsed") && event.changes.keys.get("branchCollapsed")?.oldValue !== false && map.get("branchCollapsed") === false) { changed.add(id); expanded.add(id); }
+          if (event.changes.keys.has("branchCollapsed") && event.changes.keys.get("branchCollapsed")?.oldValue !== true && map.get("branchCollapsed") === true) collapsed.add(id);
           if (["runs", "width", "height", "fontSize", "fontFamily", "shape", "study"].some(key => event.changes.keys.has(key))) {
             const old = this.objCache.get(id);
             const size = old ? this.branchSize(old) : undefined;
@@ -558,6 +559,7 @@ export class TextLayer {
       }
       this.invalidate(events);
       this.render();
+      if (collapsed.size) this.restoreBranchSpacing(collapsed);
       for (const [id, before] of previous) {
         const after = this.branchBounds(id);
         if (after && (after.width > before.width + .01 || after.height > before.height + .01)) changed.add(id);
@@ -565,7 +567,7 @@ export class TextLayer {
       for (const id of expanded) for (const child of this.branches.index.descendants(id))
         if (this.branches.isVisible(child)) changed.add(child);
       if (changed.size) {
-        this.arrangeBranches(changed, attached);
+        this.arrangeBranches(changed, attached, BRANCH_LAYOUT_ORIGIN, expanded);
         this.opts.doc.transact(() => this.branches.saveAreas(), BRANCH_LAYOUT_ORIGIN);
       }
       this.flushBranchLayoutsSoon();
@@ -624,7 +626,7 @@ export class TextLayer {
   private arrangingBranches = false;
   private destroyed = false;
   private branchFlushQueued = false;
-  private readonly pendingBranchLayouts = new Map<symbol, { changed: Set<string>; attached: Set<string> }>();
+  private readonly pendingBranchLayouts = new Map<symbol, { changed: Set<string>; attached: Set<string>; expanded: Set<string> }>();
   private branchSizes = new WeakMap<object, { width: number; height: number }>();
 
   /** One world-space contour for both connectors and collision clearance, even off screen. */
@@ -666,7 +668,7 @@ export class TextLayer {
       if (this.destroyed) return;
       const pending = [...this.pendingBranchLayouts];
       this.pendingBranchLayouts.clear();
-      for (const [origin, { changed, attached }] of pending) this.arrangeBranches(changed, attached, origin);
+      for (const [origin, { changed, attached, expanded }] of pending) this.arrangeBranches(changed, attached, origin, expanded);
     });
   }
 
@@ -688,14 +690,36 @@ export class TextLayer {
     return size;
   }
 
+  private restoreBranchSpacing(collapsed: Set<string>): void {
+    const sources = new Set(collapsed);
+    for (const id of collapsed) for (const child of this.branches.index.descendants(id)) sources.add(child);
+    this.opts.doc.transact(() => {
+      for (const [id, map] of this.objects) {
+        const shifts = this.readObj(id)?.branchLayoutShifts;
+        if (!shifts) continue;
+        const remaining = { ...shifts };
+        let dx = 0, dy = 0, changed = false;
+        for (const source of sources) if (remaining[source]) {
+          dx -= remaining[source]!.dx; dy -= remaining[source]!.dy;
+          delete remaining[source]; changed = true;
+        }
+        if (!changed) continue;
+        if (map.get("locked") !== true) translateObjects(this.opts.doc, [id], dx, dy);
+        if (Object.keys(remaining).length) map.set("branchLayoutShifts", remaining);
+        else map.delete("branchLayoutShifts");
+      }
+    }, BRANCH_LAYOUT_ORIGIN);
+  }
+
   /** Resolve actual visible contour intersections; never compact or recenter manual placement. */
-  private arrangeBranches(changed: Set<string>, attached = new Set<string>(), origin = BRANCH_LAYOUT_ORIGIN): void {
+  private arrangeBranches(changed: Set<string>, attached = new Set<string>(), origin = BRANCH_LAYOUT_ORIGIN, expanded = new Set<string>()): void {
     if (this.arrangingBranches || this.destroyed) return;
     if (this.edit || this.moveState || this.resizing ||
         this.rotating || this.groupResize || this.groupRotate || this.groupPreview) {
-      const pending = this.pendingBranchLayouts.get(origin) ?? { changed: new Set<string>(), attached: new Set<string>() };
+      const pending = this.pendingBranchLayouts.get(origin) ?? { changed: new Set<string>(), attached: new Set<string>(), expanded: new Set<string>() };
       changed.forEach(id => pending.changed.add(id));
       attached.forEach(id => pending.attached.add(id));
+      expanded.forEach(id => pending.expanded.add(id));
       this.pendingBranchLayouts.set(origin, pending);
       return;
     }
@@ -780,8 +804,16 @@ export class TextLayer {
     this.arrangingBranches = true;
     try {
       this.opts.doc.transact(() => {
-        for (const [id, { dx, dy }] of moves)
-          if (Math.abs(dx) > .01 || Math.abs(dy) > .01) translateObjects(this.opts.doc, [id], dx, dy);
+        const source = [...expanded].sort()[0];
+        for (const [id, { dx, dy }] of moves) if (Math.abs(dx) > .01 || Math.abs(dy) > .01) {
+          translateObjects(this.opts.doc, [id], dx, dy);
+          if (source) {
+            const map = this.objects.get(id)!;
+            const shifts = this.readObj(id)?.branchLayoutShifts ?? {};
+            const old = shifts[source] ?? { dx: 0, dy: 0 };
+            map.set("branchLayoutShifts", { ...shifts, [source]: { dx: old.dx + dx, dy: old.dy + dy } });
+          }
+        }
       }, origin);
     } finally { this.arrangingBranches = false; }
   }
@@ -2011,13 +2043,14 @@ export class TextLayer {
   }
 
   /** The topmost text object whose world bbox contains the point, or null. */
-  hitTest(world: { x: number; y: number }, visualBoxes = false): string | null {
+  hitTest(world: { x: number; y: number }, visualBoxes = false, strokesOnly = false): string | null {
     const order = orderArray(this.opts.doc).toArray();
     for (let i = order.length - 1; i >= 0; i--) {
       const id = order[i];
       if (!id) continue;
       if (!this.branches.isVisible(id)) continue;
       const obj = this.readObj(id);
+      if (strokesOnly && obj?.type !== "stroke") continue;
       // Strokes hit-test precisely (their AABB is mostly empty): broad-phase the padded AABB, then
       // the true distance to the polyline ≤ half the stroke width (matches Konva's hitStrokeWidth).
       if (obj?.type === "stroke") {
@@ -3313,7 +3346,6 @@ export class TextLayer {
       width: Math.max(...boxes.map(r => r.x + r.width)) - left,
       height: Math.max(...boxes.map(r => r.y + r.height)) - top } : null;
     if (this.branchMoveIds.size) {
-      this.branches.updateDragConnections(this.selected, this.branchMoveIds);
       this.branches.dragOver(world, this.branchMoveIds, moving ?? undefined, single);
     }
     this.branches.preview(moving ?? undefined,single);
@@ -3367,7 +3399,11 @@ export class TextLayer {
         }
         if (others.length) translateObjects(this.opts.doc, others, mv.dx, mv.dy);
         // A manual move establishes a new placement, not another automatic offset.
-        for (const id of moving) this.objects.get(id)?.delete("branchAutoShift");
+        for (const id of moving) {
+          this.objects.get(id)?.delete("branchAutoShift");
+          this.objects.get(id)?.delete("branchLayoutShifts");
+        }
+        this.branches.retainContents(this.selected, moving);
         this.branches.sync();
         for (const id of this.selected) if (!this.branches.index.parents.has(id) || !moving.has(this.branches.index.parents.get(id)!)) {
           const object = this.readObj(id);

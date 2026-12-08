@@ -1069,13 +1069,10 @@ export class BoardCanvas {
     this.stage.on("pointerleave", finishErase);
   }
 
-  /** Collect the topmost object under one world point into `batch` (a Set, so a point hit twice counts
-   *  once). `textLayer.hitTest` now resolves EVERY type — strokes, connectors, text, shapes, stickies,
-   *  stamps — by walking orderArray back-to-front (ADR-0009 Phase 3), so the eraser no longer needs the
-   *  Konva hit graph. The caller deletes the whole batch in a single transaction. */
+  /** Erase ink only, including ink beneath a text box or an image. */
   private eraseHits(world: { x: number; y: number }, batch: Set<string>): void {
-    const tid = this.textLayer.hitTest(world);
-    if (tid) batch.add(tid);
+    const id = this.textLayer.hitTest(world, false, true);
+    if (id) batch.add(id);
   }
 
   /** Sample the segment between two world points (≈ every 4 px on screen) so a fast drag erases

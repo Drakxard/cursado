@@ -278,3 +278,15 @@ describe("saved branch areas", () => {
     expect(copy.branchArea).toEqual({ x: 200, y: -60, width: 400, height: 300 });
   });
 });
+
+
+it("round-trips reversible expansion shifts and remaps their sources on copy", () => {
+  const doc = fixture();
+  objectsMap(doc).get("b")!.set("branchLayoutShifts", { a: { dx: 40, dy: 180 } });
+  const saved = new Y.Doc(); Y.applyUpdate(saved, Y.encodeStateAsUpdate(doc));
+  const node = readObject(objectsMap(saved).get("b")!)!;
+  expect(node.branchLayoutShifts).toEqual({ a: { dx: 40, dy: 180 } });
+  expect(cloneObject(node, "copy-b", "test", 0, 0, new Map([["a", "copy-a"]])).branchLayoutShifts)
+    .toEqual({ "copy-a": { dx: 40, dy: 180 } });
+  expect(cloneObject(node, "copy-b", "test", 0, 0).branchLayoutShifts).toEqual({});
+});

@@ -1730,7 +1730,7 @@ test('Study outline branches keep editor focus, independent rows and folded stat
   const rows = await frame.evaluate(id => [...window.__komuboard.doc.getMap('objects').values()]
     .filter(map => map.get('branchParent') === id).map(map => map.get('id')), parent)
   assert.equal(rows.length, 3)
-  for (const id of rows) await expect(frame.locator(`[data-branch-toggle="${id}"]`)).toHaveText('>')
+  for (const id of rows) await expect(frame.locator(`[data-branch-toggle="${id}"]`)).toHaveCount(0)
   await frame.locator(`[data-branch-toggle="${parent}"]`).click()
   for (const id of rows) await expect(frame.locator(`.komu-text[data-id="${id}"]`)).toHaveCount(0)
   await expect.poll(() => page.evaluate(async () => {

@@ -31,8 +31,6 @@ interface BranchHost {
 export class BranchLayer {
   index: BranchIndex;
   readonly folded = new Set<string>();
-  // Live disconnections are latched until release; the document commits with the move.
-  private readonly detached = new Set<string>();
   private readonly root = document.createElement("div");
   private readonly svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   private readonly controls = document.createElement("div");
@@ -121,7 +119,6 @@ export class BranchLayer {
     this.expanded.clear();
     this.dragRect = undefined;
     this.dragMoving.clear();
-    this.detached.clear();
   }
 
   constructor(private readonly host: BranchHost) {
@@ -198,15 +195,18 @@ export class BranchLayer {
     this.layout();
   }
 
-  /** Stop stretching an edge once its row leaves the attachment range in any direction. */
-  updateDragConnections(selected: Iterable<string>, moving: Set<string>): void {
+  /** Grow saved space around moved contents instead of disconnecting at its border. */
+  retainContents(selected: Iterable<string>, moving: Set<string>): void {
     for (const id of selected) {
       const parent = this.index.parents.get(id);
-      if (!parent || moving.has(parent) || this.detached.has(id)) continue;
-      const r = this.host.bounds(id), area = this.area(parent);
-      // An extra exit margin permits adjustments along all four borders.
-      if (r && area && (r.x + r.width < area.x - 96 || r.x > area.x + area.width + 96 ||
-          r.y + r.height < area.y - 96 || r.y > area.y + area.height + 96)) this.detached.add(id);
+      if (!parent || moving.has(parent)) continue;
+      const map = objectsMap(this.host.doc).get(parent), host = this.host.bounds(parent), r = this.host.bounds(id);
+      const area = this.area(parent);
+      if (!map || !host || !r || !area || map.get("locked") === true) continue;
+      const x = Math.min(area.x, r.x - 72), y = Math.min(area.y, r.y - 72);
+      map.set("branchArea", { x: x - host.x, y: y - host.y,
+        width: Math.max(area.x + area.width, r.x + r.width + 72) - x,
+        height: Math.max(area.y + area.height, r.y + r.height + 72) - y });
     }
   }
 
@@ -221,7 +221,6 @@ export class BranchLayer {
     if (target && target !== parent) {
       setBranchParent(this.host.doc, id, target);
     }
-    else if (!target && parent && this.detached.has(id)) setBranchParent(this.host.doc, id);
     if (target) {
       // Persist only the preview-expanded path leading to the chosen destination.
       let at: string | undefined = target;
@@ -264,7 +263,7 @@ export class BranchLayer {
         box.classList.toggle("candidate", this.candidate === id);
         areas.push(box);
       }
-      const children = (this.index.children.get(id) ?? []).filter((child) => this.isVisible(child) && !this.detached.has(child) && !this.index.spatial.has(child));
+      const children = (this.index.children.get(id) ?? []).filter((child) => this.isVisible(child) && !this.index.spatial.has(child));
       const rows = children.flatMap((child) => {
         const r = this.host.bounds(child);
         return r ? [r] : [];
@@ -316,7 +315,7 @@ export class BranchLayer {
             y: (Math.min(p.y, ...rows.map((r) => r.y)) - 44) * scale + cy,
           };
       }
-      if (!this.acceptsChildren(id, new Set())) continue;
+      if (!this.index.children.get(id)?.length || !this.acceptsChildren(id, new Set())) continue;
       let button = this.buttons.get(id);
       if (!button) {
         button = document.createElement("button");
