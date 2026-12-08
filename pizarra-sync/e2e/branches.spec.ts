@@ -1392,7 +1392,8 @@ test("areas: closed siblings never nest; open space accepts a multiple selection
     expect((await objJSON(a.page, "target"))?.branchCollapsed).toBe(true);
     await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.branches.endDrag());
     await toggle(a.page, "target").click();
-    await expect(a.page.locator('[data-branch-area="target"]')).toBeVisible();
+    await expect(toggle(a.page, "target")).toHaveAttribute("aria-expanded", "true");
+    await expect(a.page.locator(".branch-area")).toHaveCount(0);
     await a.page.evaluate(() => {
       const { textLayer } = (window as any).__komuboard.canvas;
       textLayer.selectText("moving-a"); textLayer.selectText("moving-b", true);
@@ -1415,6 +1416,36 @@ test("areas: closed siblings never nest; open space accepts a multiple selection
   } finally { await a.close(); }
 });
 
+
+test("invisible branch areas include detected ink in block and implication connections", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-area-edges"));
+  try {
+    await seed(a.page, [
+      { id: "root", x: 100, y: 160, runs: [{ text: "Root" }], branchEnabled: true,
+        branchArea: { x: 200, y: -60, width: 600, height: 600 } },
+      { id: "ink", type: "stroke", points: [720, 420, 1480, 940], color: "#000000", width: 3,
+        opacity: 1, style: "solid" },
+    ]);
+    await expect(a.page.locator(".branch-area, [data-branch-area]")).toHaveCount(0);
+    for (const mode of ["block", "implication"]) {
+      const expected = await a.page.evaluate((mode) => {
+        const { doc, canvas } = (window as any).__komuboard;
+        doc.getMap("objects").get("root").set("branchMode", mode);
+        const layer = canvas.textLayer.branches;
+        layer.sync(); layer.layout();
+        const rect = layer.host.bounds("ink"), camera = layer.host.camera();
+        const x = mode === "block" ? rect.x - 10 : rect.x - 8;
+        const y = mode === "block" ? rect.y + rect.height : rect.y + rect.height / 2;
+        return `${x * camera.scale + camera.x} ${y * camera.scale + camera.y}`;
+      }, mode);
+      await expect(a.page.locator('[data-branch-edge="root"]')).toHaveAttribute("d", new RegExp(`L ${expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`));
+    }
+    await toggle(a.page).click();
+    await expect(a.page.locator('[data-branch-edge="root"]')).toHaveCount(0);
+    await toggle(a.page).click();
+    await expect(a.page.locator('[data-branch-edge="root"]')).toHaveCount(1);
+  } finally { await a.close(); }
+});
 
 test("areas: ink follows folding and reload while border adjustments retain membership and area size", async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-area-ink"), { viewport: { width: 1800, height: 1100 } });

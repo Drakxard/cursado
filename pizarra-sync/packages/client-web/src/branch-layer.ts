@@ -238,7 +238,6 @@ export class BranchLayer {
     const screen = (x: number, y: number) => `${x * scale + cx} ${y * scale + cy}`;
     const paths: SVGPathElement[] = [],
       buttons: HTMLButtonElement[] = [];
-    const areas: SVGRectElement[] = [];
     this.highlighted?.classList.remove("branch-association-candidate");
     this.highlighted = this.candidate
       ? (this.host.root.querySelector<HTMLElement>(`[data-id="${CSS.escape(this.candidate)}"]`) ??
@@ -251,19 +250,8 @@ export class BranchLayer {
       const p = this.host.bounds(id);
       if (!p) continue;
       const collapsed = this.index.collapsed.has(id) || this.folded.has(id);
-      const area = !collapsed ? this.area(id) : null;
-      if (area && !this.exporting) {
-        const box = document.createElementNS(this.svg.namespaceURI, "rect") as SVGRectElement;
-        box.dataset.branchArea = id;
-        box.setAttribute("x", String(area.x * scale + cx));
-        box.setAttribute("y", String(area.y * scale + cy));
-        box.setAttribute("width", String(area.width * scale));
-        box.setAttribute("height", String(area.height * scale));
-        box.classList.add("branch-area");
-        box.classList.toggle("candidate", this.candidate === id);
-        areas.push(box);
-      }
-      const children = (this.index.children.get(id) ?? []).filter((child) => this.isVisible(child) && !this.index.spatial.has(child));
+      // Area membership also contributes to the visible connection, including ink.
+      const children = (this.index.children.get(id) ?? []).filter((child) => this.isVisible(child));
       const rows = children.flatMap((child) => {
         const r = this.host.bounds(child);
         return r ? [r] : [];
@@ -345,7 +333,7 @@ export class BranchLayer {
       button.disabled = objectsMap(this.host.doc).get(id)?.get("locked") === true;
       buttons.push(button);
     }
-    this.svg.replaceChildren(...areas, ...paths);
+    this.svg.replaceChildren(...paths);
     const seen = new Set(buttons);
     for (const [id, button] of this.buttons) if (!seen.has(button)) {
       button.remove(); this.buttons.delete(id);

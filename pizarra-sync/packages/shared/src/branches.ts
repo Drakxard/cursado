@@ -60,7 +60,9 @@ export class BranchIndex {
       if (this.parents.has(id) || this.enabled.has(id) || map.get("type") === "connector") continue;
       const points = map.get("points"), excluded = map.get("branchDetachedFrom");
       let x = map.get("x"), y = map.get("y");
+      let startX = x, startY = y;
       if (Array.isArray(points) && points.length >= 2 && points.every(Number.isFinite)) {
+        startX = points[0]; startY = points[1];
         let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
         for (let i = 0; i + 1 < points.length; i += 2) {
           left = Math.min(left, points[i]); right = Math.max(right, points[i]);
@@ -78,7 +80,9 @@ export class BranchIndex {
         const folded = objects.get(a.id)?.get("branchCollapsed") === true;
         return a.id !== id && !(Array.isArray(excluded) && excluded.includes(a.id)) &&
           (!folded || (Array.isArray(contents) && contents.includes(id))) &&
-          x >= a.x && x <= a.x + a.width && y >= a.y && y <= a.y + a.height;
+          ((x >= a.x && x <= a.x + a.width && y >= a.y && y <= a.y + a.height) ||
+            (typeof startX === "number" && typeof startY === "number" &&
+              startX >= a.x && startX <= a.x + a.width && startY >= a.y && startY <= a.y + a.height));
       });
       if (area) { this.parents.set(id, area.id); this.spatial.add(id); }
     }

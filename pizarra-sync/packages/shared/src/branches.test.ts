@@ -247,6 +247,26 @@ describe("saved branch areas", () => {
     expect(new BranchIndex(doc).parents.get("ink")).toBe("root");
     expect(objectsMap(doc).get("root")!.get("branchArea")).toEqual({ x: 200, y: -60, width: 400, height: 300 });
   });
+  it("keeps the whole stroke or element when it starts inside and extends beyond the area", () => {
+    const { doc } = areaFixture();
+    objectsMap(doc).get("ink")!.set("points", [350, 120, 1400, 900]);
+    addObject(doc, {
+      id: "wide", type: "text", x: 350, y: 120, width: 1200, height: 40,
+      runs: [{ text: "Wide element" }], fontSize: 24, fontFamily: "Arial", align: "left", authorId: "test",
+    });
+    const index = new BranchIndex(doc);
+    expect(index.parents.get("ink")).toBe("root");
+    expect(index.parents.get("wide")).toBe("root");
+    translateObjects(doc, ["root", ...index.descendants("root")], 500, 200);
+    expect(objectsMap(doc).get("ink")!.get("points")).toEqual([850, 320, 1900, 1100]);
+    expect(new BranchIndex(doc).parents.get("ink")).toBe("root");
+    objectsMap(doc).get("root")!.set("branchAreaContents", [...index.children.get("root") ?? []]);
+    objectsMap(doc).get("root")!.set("branchCollapsed", true);
+    expect(new BranchIndex(doc).hidden.has("ink")).toBe(true);
+    expect(new BranchIndex(doc).hidden.has("wide")).toBe(true);
+    setBranchParent(doc, "ink");
+    expect(new BranchIndex(doc).parents.has("ink")).toBe(false);
+  });
   it("freezes folded contents, round-trips areas and keeps ink drawn outside a closed branch visible", () => {
     const { doc, root, ink } = areaFixture();
     root.set("branchAreaContents", [...new BranchIndex(doc).children.get("root") ?? []]);
