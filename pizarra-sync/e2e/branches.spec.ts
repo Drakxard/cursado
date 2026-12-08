@@ -1251,6 +1251,10 @@ test("tall image and wide exercise stay separated and the block follows their fu
         stage.scale({ x: scale, y: scale }); stage.position({ x: 20, y: 20 }); viewport.scheduleSync(true);
       }, scale);
       await expect(a.page.locator(".text-layer")).not.toHaveAttribute("data-camera-motion");
+      // scheduleSync queues a frame; the motion attribute may still be absent
+      // before that frame starts. Wait for the requested image scale as well.
+      await expect.poll(async () => (await a.page.locator('.komu-image[data-id="table"]').boundingBox())?.height)
+        .toBeCloseTo(800 * scale, 0);
       const table = (await a.page.locator('.komu-image[data-id="table"]').boundingBox())!;
       const exercise = (await a.page.locator('.komu-text[data-id="exercise"]').boundingBox())!;
       expect(exercise.y - table.y - table.height).toBeCloseTo(16 * scale, 0);
