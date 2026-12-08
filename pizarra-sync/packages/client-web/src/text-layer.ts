@@ -3402,6 +3402,8 @@ export class TextLayer {
         for (const id of moving) {
           this.objects.get(id)?.delete("branchAutoShift");
           this.objects.get(id)?.delete("branchLayoutShifts");
+          // The area update runs inside the same transaction, before observers clear the cache.
+          this.objCache.delete(id);
         }
         this.branches.retainContents(this.selected, moving);
         this.branches.sync();
