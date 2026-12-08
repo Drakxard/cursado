@@ -1487,7 +1487,7 @@ for (const kind of ["pdf", "board", "shortcut", "text"] as const) {
       }
       if (kind === "pdf" || kind === "text") {
         await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.editOrCreate({ x: 410, y: 310 }));
-        await expect(editor(a.page)).toBeFocused();
+        await expect(a.page.locator('.komu-text-editor [contenteditable="true"]')).toBeFocused();
         await expect.poll(async () => a.page.evaluate(() => {
           const editable = document.querySelector<HTMLElement>('.komu-text-editor')!.getBoundingClientRect();
           const frame = document.querySelector<HTMLElement>('.komu-text-resize[data-id="access"]')!.getBoundingClientRect();
