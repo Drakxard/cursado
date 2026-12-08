@@ -624,7 +624,7 @@ export async function importBoardBackup(file:File) {
     if(media.pdfSource!==undefined&&(media.pdfSource!==true||media.kind!=='pdf-page'||!Number.isSafeInteger(media.pageNumber)||media.pageNumber!<1))throw new Error('La página PDF del respaldo no es válida.')
     if (replacements.has(media.assetId)) {media.assetId=replacements.get(media.assetId)!;if(media.pdfSource)media.documentId=media.assetId;continue}
     const data = backup.assets[media.assetId]
-    const supported=media.kind==='audio'
+    const supported=media.kind==='file' ? /^data:[^,]*;base64,/i : media.kind==='audio'
       ? /^data:audio\/(webm|ogg|mp4)(?:;codecs=[^;,]+)?;base64,/i
       : media.pdfSource ? /^data:application\/pdf;base64,/ : /^data:image\/(png|jpeg|webp);base64,/
     if (typeof data!=='string' || !supported.test(data)) throw new Error('Falta un recurso válido en el respaldo.')

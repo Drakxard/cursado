@@ -1,3 +1,4 @@
+import { paintFileAttachment } from './fileAttachments'
 import SelectionActions from './components/SelectionActions'
 import { reconcileCursors, updateCursor, expireCursors } from './liveCursors'
 import { editableClipboardSvg } from './canvas/clipboardSvg'
@@ -479,8 +480,6 @@ const SHAPE_OPTIONS: { kind: ShapeKind; title: string; symbol: string }[] = [
   {kind:'triangle',title:'Triángulo',symbol:'△'}, {kind:'triangle-down',title:'Triángulo invertido',symbol:'▽'},
   {kind:'cylinder',title:'Cilindro',symbol:'▤'}, {kind:'hexagon',title:'Hexágono',symbol:'⬡'},
 ]
-const isExcelFile = (file: File) => /\.(xlsx|xlsm)$/i.test(file.name)
-const isCSVFile = (file: File) => /\.csv$/i.test(file.name)
 function parseTSV(raw: string): SheetCell[][] {
   return raw.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').slice(0, MAX_EXCEL_ROWS)
     .map(line => line.split('\t').slice(0,MAX_EXCEL_COLS).map(input => ({input})))
@@ -790,7 +789,7 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
   const editorRef = useRef<HTMLTextAreaElement>(null)
   const imageInputRef = useRef<HTMLInputElement>(null)
   const pdfInputRef = useRef<HTMLInputElement>(null)
-  const excelInputRef = useRef<HTMLInputElement>(null)
+  const attachmentInputRef = useRef<HTMLInputElement>(null)
   const importBusyRef = useRef(false)
   const fileDragDepthRef = useRef(0)
   const [fileDragActive, setFileDragActive] = useState(false)
@@ -1553,7 +1552,7 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
   function enqueueVisibleMedia(items: MediaItem[]) {
     const pixels = cameraRef.current.zoom * (window.devicePixelRatio || 1)
     const view=visibleBounds(),parts=new Map<string,PdfPart>(),byItem=new Map<string,PdfPart[]>()
-    const requests=items.filter(item=>item.kind!=='audio').flatMap(item=>{
+    const requests=items.filter(item=>item.kind!=='audio'&&item.kind!=='file').flatMap(item=>{
       if(!item.pdfSource)return [{id:item.assetId,width:item.width*pixels,height:item.height*pixels}]
       const tiles=pdfParts(item,pixels,view,imageAssetCacheKey(item.assetId))
       byItem.set(item.id,tiles);for(const part of tiles)parts.set(part.id,part)
@@ -1688,6 +1687,10 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
     const renderables:{z:number;index:number;bounds?:Bounds;paint:(surface:CanvasRenderingContext2D)=>void}[]= []
     let renderIndex=0
     for(const item of visibleMedia){
+      if(item.kind==='file'){
+        renderables.push({z:(item as GroupedItem).zIndex??-300000,index:renderIndex++,bounds:rotatedRect(item,item.rotation),paint:surface=>paintFileAttachment(surface,item)})
+        continue
+      }
       if(item.kind==='audio'){
         renderables.push({z:(item as GroupedItem).zIndex??-300000,index:renderIndex++,bounds:rotatedRect(item,item.rotation),paint:surface=>paintAudioNote(surface,item,boardAudio.playingId===item.id)})
         continue
@@ -3879,6 +3882,10 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
     if(includePages&&data.videos.some(item=>intersects(item)))throw new Error('La vista contiene un video externo que no se puede capturar. Movelo fuera del encuadre antes de abrir API chat.')
     await document.fonts.ready
     for(const item of data.media.filter(item=>intersects(rotatedRect(item,item.rotation)))) {
+      if(item.kind==='file'){
+        renderers.push({z:(item as GroupedItem).zIndex??-300000,paint:ctx=>paintFileAttachment(ctx,item)})
+        continue
+      }
       if(item.kind==='audio'){
         renderers.push({z:(item as GroupedItem).zIndex??-300000,paint:ctx=>paintAudioNote(ctx,item)})
         continue
@@ -4086,48 +4093,12 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
     } catch(err){setExcelNotice('No se pudo exportar: '+String(err))}
   }
 
-  async function importExcelFile(file:File, position?:Point) {
-    if(isCSVFile(file)) {
-      const raw=await file.text()
-      // Importación CSV sencilla con comillas y separadores comma o punto y coma.
-      const delimiter=(raw.split(/\r?\n/,1)[0].match(/;/g)||[]).length>(raw.split(/\r?\n/,1)[0].match(/,/g)||[]).length?';':','
-      const rows:string[][]=[];let row:string[]=[],value='',quoted=false
-      for(let i=0;i<raw.length && rows.length<MAX_EXCEL_ROWS;i++){
-        const ch=raw[i]
-        if(ch==='"' && quoted && raw[i+1]==='"'){value+='"';i++}
-        else if(ch==='"')quoted=!quoted
-        else if(!quoted && (ch===delimiter || ch==='\n' || ch==='\r')){
-          if(ch==='\r' && raw[i+1]==='\n')i++
-          row.push(value);value=''
-          if(ch!==delimiter){rows.push(row);row=[]}
-        }else value+=ch
-      }
-      if(value||row.length){row.push(value);rows.push(row)}
-      createTable(file.name.replace(/\.csv$/i,''),rows.map(row=>row.slice(0,MAX_EXCEL_COLS).map(input=>({input}))),position)
-      return
-    }
-    if(file.size>12*1024*1024)throw new Error('El Excel supera 12 MB.')
-    const response=await fetch(EXCEL_ENDPOINT()+'/import',{
-      method:'POST',headers:{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'},body:await file.arrayBuffer(),
-    })
-    const result=await response.json().catch(()=>({})) as {sheets?:{name:string;cells:SheetCell[][];truncated:boolean}[];truncatedSheets?:boolean;detail?:string}
-    if(!response.ok)throw new Error(result.detail||`Error ${response.status}. Reiniciá el backend actualizado.`)
-    if(!result.sheets?.length)throw new Error('No se encontraron hojas.')
-    const origin=position??boardCenter()
-    let top=origin.y
-    for(const sheet of result.sheets){
-      const table=createTable(sheet.name,sheet.cells,{x:origin.x,y:top})
-      if(table)top+=tableSize(table).height+64
-    }
-    const clipped=result.truncatedSheets||result.sheets.some(v=>v.truncated)
-    setExcelNotice(`Se importaron ${result.sheets.length} hoja(s) de ${file.name}, conservando las fórmulas.${clipped?' Se recortaron hojas grandes (máximo 180 filas y 32 columnas).':''}`)
-  }
-
   function onCanvasDoubleClick(e:ReactMouseEvent<HTMLCanvasElement>) {
     const point=toWorld(e.clientX,e.clientY)
     if(nativeBoardMode()||!loadedRef.current||selectionPicking)return
     const hit=hitSelectionAt(point)
     if(!hit){selectTool('text');startText(point);return}
+    if(hit?.kind==='media'){const item=mediaRef.current.find(item=>item.id===hit.id&&item.kind==='file');if(item){void downloadAttachment(item);return}}
     if(hit?.kind==='text'){selectElement(hit);startText(point,String(hit.id));return}
     if(hit?.kind==='shape'){
       const visual=shapesRef.current.find(item=>item.id===hit.id)
@@ -4518,7 +4489,7 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
   async function openImageCrop() {
     setContextMenu(null)
     const selected=groupRef.current.length===1?groupRef.current[0]:null
-    const item=selected?.kind==='media'?mediaRef.current.find(m=>m.id===selected.id&&m.kind!=='audio'):null
+    const item=selected?.kind==='media'?mediaRef.current.find(m=>m.id===selected.id&&m.kind!=='audio'&&m.kind!=='file'):null
     if(!item)return
     const boardId=getActiveBoardId(),assetId=item.assetId
     try {
@@ -4669,30 +4640,46 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
     }
   }
 
+  async function addAttachment(file:File, at?:Point) {
+    const boardId=getActiveBoardId(),assetId=createId()
+    await saveAsset(assetId,file.slice(0,file.size,'application/octet-stream'))
+    if(boardId!==getActiveBoardId())throw new DOMException('Cambiaste de pizarra.','AbortError')
+    const origin=at??boardCenter()
+    const item:MediaItem={id:createId(),assetId,kind:'file',name:file.name||'Archivo',mimeType:file.type||'application/octet-stream',
+      x:origin.x,y:origin.y,width:280,height:76}
+    rememberChange();mediaRef.current.push(item)
+    selectElement({kind:'media',id:item.id});setTool('select');redraw();scheduleSave()
+  }
+
+  async function downloadAttachment(item:MediaItem) {
+    try {
+      const blob=await loadAsset(item.assetId)
+      if(!blob)throw new Error('No se pudo cargar el archivo.')
+      const url=URL.createObjectURL(blob),anchor=document.createElement('a')
+      anchor.href=url;anchor.download=item.name;document.body.append(anchor);anchor.click();anchor.remove()
+      setTimeout(()=>URL.revokeObjectURL(url),60000)
+    }catch(error){setSelectionError(error instanceof Error?error.message:'No se pudo descargar el archivo.')}
+  }
+
   async function importFiles(files: File[], at?: Point) {
     if (!loadedRef.current || !files.length) return
     if (importBusyRef.current) {
       alert('Esperá a que termine la importación en curso.')
       return
     }
-    const supported = files.filter(file => isImageFile(file) || isPDFFile(file) || isExcelFile(file) || isCSVFile(file))
-    if (!supported.length) {
-      alert('Formato no admitido. Podés agregar PNG, JPG, WebP, SVG, PDF, Excel o CSV.')
-      return
-    }
     if (editingRef.current) commitText()
     importBusyRef.current = true
     const errors: string[] = []
     try {
-      for (let i = 0; i < supported.length; i++) {
-        const file = supported[i]
-        setImportStatus(`Importando ${i + 1} de ${supported.length}: ${file.name || 'imagen pegada'}...`)
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i]
+        setImportStatus(`Importando ${i + 1} de ${files.length}: ${file.name || 'imagen pegada'}...`)
         // Un pequeño desplazamiento evita que varios archivos queden superpuestos.
         const position = at && { x: at.x + i * 24 / cameraRef.current.zoom, y: at.y + i * 24 / cameraRef.current.zoom }
         try {
-          if (isExcelFile(file)||isCSVFile(file)) await importExcelFile(file,position)
-          else if (isPDFFile(file)) await addPDF(file, position)
-          else await addImage(file, position)
+          if (isPDFFile(file)) await addPDF(file, position)
+          else if (isImageFile(file)) await addImage(file, position)
+          else await addAttachment(file, position)
         } catch (error) {
           if (error instanceof DOMException && error.name === 'AbortError') break
           console.error('Error al importar', file.name, error)
@@ -4703,13 +4690,7 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
       setImportStatus('')
       importBusyRef.current = false
     }
-    const unsupported = files.length - supported.length
-    if (errors.length || unsupported) {
-      alert([
-        errors.length ? `No se pudieron importar: ${errors.join(', ')}.` : '',
-        unsupported ? `${unsupported} archivo(s) ignorado(s): se aceptan imágenes (incluido SVG), PDF, XLSX, XLSM y CSV.` : '',
-      ].filter(Boolean).join('\n'))
-    }
+    if (errors.length) alert(`No se pudieron importar: ${errors.join(', ')}.`)
   }
 
   async function onImages(e: ChangeEvent<HTMLInputElement>) {
@@ -4718,7 +4699,7 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
     await importFiles(files)
   }
 
-  async function onExcelFiles(e:ChangeEvent<HTMLInputElement>) {
+  async function onAttachmentFiles(e:ChangeEvent<HTMLInputElement>) {
     const files=[...(e.target.files??[])];e.target.value=''
     await importFiles(files)
   }
@@ -4935,7 +4916,7 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
   async function openChatGPTSelection(destination:'assistant'|'transcription'=selectionDestinationRef.current,crop?:Bounds) {
     setOpenMenu(null)
     const boardId=getActiveBoardId()
-    const selected=groupRef.current.filter(s=>s.kind==='stroke'||(s.kind==='media'&&mediaRef.current.some(item=>item.id===s.id&&item.kind!=='audio')))
+    const selected=groupRef.current.filter(s=>s.kind==='stroke'||(s.kind==='media'&&mediaRef.current.some(item=>item.id===s.id&&item.kind!=='audio'&&item.kind!=='file')))
     const boxes=selected.map(s=>selectionBounds(s)).filter((b):b is Bounds=>Boolean(b))
     if(!boxes.length){startChatGPTSelection(destination);return}
     const left=crop?.x??Math.min(...boxes.map(b=>b.x))-16,top=crop?.y??Math.min(...boxes.map(b=>b.y))-16
@@ -5427,7 +5408,8 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
           const text=selected.kind==='text'?textsRef.current.find(item=>item.id===selected.id):null
           const media=selected.kind==='media'?mediaRef.current.find(item=>item.id===selected.id):null
           return <SelectionActions key={String(selected.id)} layoutRef={objectToolbarRef} bounds={()=>{const box=selectionBounds(selected),canvas=canvasRef.current,camera=cameraRef.current;if(!box||!canvas)return null;return {x:box.x*camera.zoom+camera.x,y:box.y*camera.zoom+camera.y,width:box.width*camera.zoom,height:box.height*camera.zoom,viewportWidth:canvas.clientWidth,viewportHeight:canvas.clientHeight}}}>
-            {media&&media.kind!=='audio'&&<button onClick={()=>void openImageCrop()}>Recortar</button>}
+            {media&&media.kind!=='audio'&&media.kind!=='file'&&<button onClick={()=>void openImageCrop()}>Recortar</button>}
+            {media?.kind==='file'&&<button onClick={()=>void downloadAttachment(media)}>Descargar archivo</button>}
             {text&&<><button onClick={()=>startText({x:text.x,y:text.y},text.id)}>Editar texto</button><input aria-label="Tama?o del texto" type="number" min="8" max="144" value={text.fontSize} style={{width:58}} onChange={e=>{rememberChange();text.fontSize=Math.max(8,Math.min(144,Number(e.target.value)));refreshSelection(n=>n+1);redraw();scheduleSave()}}/><input aria-label="Color del texto" type="color" value={/^#[0-9a-f]{6}$/i.test(text.color)?text.color:'#202020'} onChange={e=>{rememberChange();text.color=e.target.value;refreshSelection(n=>n+1);redraw();scheduleSave()}}/></>}
             <button aria-label="Traer al frente" onClick={()=>reorderSelected(true)}>Al frente</button><button aria-label="Enviar al fondo" onClick={()=>reorderSelected(false)}>Al fondo</button>
           </SelectionActions>
@@ -5918,16 +5900,16 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
         <div className="toolbar-popover-anchor">
           <button type="button" title="Elementos académicos" aria-label="Elementos académicos" aria-expanded={openMenu==='academic'}
             onClick={()=>{setVisualEditor(null);setTreePanel(null);setOpenMenu(openMenu==='academic'?null:'academic')}}><LuBookOpen/></button>
-          {openMenu==='academic'&&<AcademicLibrary onInsert={insertAcademic} onInsertTable={()=>{setOpenMenu(null);createTable()}} onBinaryExpression={()=>openTreePanel()} hasPages={shapesRef.current.some(s=>s.visualType==='page')} onPrint={()=>void printA4(false)}/>}
+          {openMenu==='academic'&&<AcademicLibrary onInsert={insertAcademic} onBinaryExpression={()=>openTreePanel()} hasPages={shapesRef.current.some(s=>s.visualType==='page')} onPrint={()=>void printA4(false)}/>}
         </div>
         <div className="toolbar-popover-anchor">
-          <button className={openMenu === 'add' ? 'active' : ''} title="Agregar imagen o PDF" aria-label="Agregar imagen o PDF" aria-expanded={openMenu === 'add'} onClick={() => setOpenMenu(openMenu === 'add' ? null : 'add')}>＋</button>
+          <button className={openMenu === 'add' ? 'active' : ''} title="Agregar archivos" aria-label="Agregar archivos" aria-expanded={openMenu === 'add'} onClick={() => setOpenMenu(openMenu === 'add' ? null : 'add')}>＋</button>
           {openMenu === 'add' && <div className="toolbar-popover add-popover">
             {!isLinkGuest()&&!nativeBoardMode()&&<button onClick={()=>{setOpenMenu(null);setShareLinkOpen(true)}}>Compartir via link</button>}
             <button onClick={() => { setOpenMenu(null); imageInputRef.current?.click() }}>▧ Imagen / SVG</button>
             <button onClick={() => { setOpenMenu(null); pdfInputRef.current?.click() }}>▤ PDF</button>
             <button onClick={() => setOpenMenu('library')}>▥ Biblioteca</button>
-            <button onClick={() => { setOpenMenu(null); excelInputRef.current?.click() }}>▦ Excel / CSV</button>
+            <button onClick={() => { setOpenMenu(null); attachmentInputRef.current?.click() }}>▦ Adjuntar archivo (Excel y otros)</button>
             <button onClick={() => { setOpenMenu(null); setVideoError(''); setVideoDialogOpen(true) }}>▶ Video de YouTube</button>
           </div>}
         </div>
@@ -5936,7 +5918,7 @@ function BoardCanvas({navigationBusy=false}:{navigationBusy?:boolean}) {
         {openMenu==='library'&&<div className="toolbar-popover" role="dialog" aria-label="Biblioteca de PDF">
           <button onClick={()=>{setOpenMenu(null);materialLibrary.setSplitOpen(true)}}>Abrir mitad y mitad</button>
         </div>}
-        <input ref={excelInputRef} type="file" accept=".xlsx,.xlsm,.csv" multiple hidden onChange={onExcelFiles} />
+        <input ref={attachmentInputRef} type="file" multiple hidden onChange={onAttachmentFiles} />
         <span className="separator" />
         <div className="toolbar-history">
           <button data-workspace-write={nativeBoardMode() || undefined} onClick={undo} title="Deshacer (Ctrl + Z)" aria-label="Deshacer">↶</button>
