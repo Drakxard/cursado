@@ -196,7 +196,7 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
     setPins([]); setReader(null); setReaderVisible(false); setReview(null); setAttachment(null); setMenu(false)
     setImageReader(null); setDiagramEdit(null); setDiagrams(false); setReaderLoading(false); loadedReader.current = null
     live.current.initial = null
-    void cooperationStudyRoomId(cooperationSubjectId, boardId).then(roomId => openStudyBoard(rootHandle, boardId, sharedRoomId, roomId)).then(value => { if (active) {
+    void (rootHandle ? cooperationStudyRoomId(cooperationSubjectId, boardId) : Promise.resolve(undefined)).then(roomId => openStudyBoard(rootHandle, boardId, sharedRoomId, roomId)).then(value => { if (active) {
       live.current.initial = value; setInitial(value)
       if (frameBoardId.current && frameBoardId.current !== boardId) send('switch-page', { roomId: value.record.roomId, name })
       if (!frameBoardId.current) setFrameSrc(`/study-board/index.html?topicBoard=${encodeURIComponent(boardId)}&room=${encodeURIComponent(value.record.roomId)}&session=${session}&studyTitle=${encodeURIComponent(name)}`)

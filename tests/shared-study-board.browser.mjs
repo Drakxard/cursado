@@ -27,6 +27,9 @@ const bundle = await build({ stdin: { contents: `
   import {AppProviders} from './components/app-providers';
   import {SharedStudyBoardClient} from './components/shared-study-board-client';
   import {BoardLibraryClient} from './components/board-library-client';
+  import {setReadyWorkspaceHandle} from './lib/local-workspace-client';
+  // A previous local route may have left a connected folder in this tab.
+  if(location.pathname==='/estudio/pizarra')setReadyWorkspaceHandle({kind:'directory',getDirectoryHandle(){window.folderCalls++;throw Error('Shared entry touched the previous folder')}});
   const root=createRoot(document.getElementById('root'));
   root.render(<AppProviders localMode>{location.pathname==='/biblioteca/pizarra'
     ? <BoardLibraryClient authSession={null}/>
