@@ -72,9 +72,9 @@ async function seed(page: Page, rows: Record<string, unknown>[] = [], origin?: s
 async function select(page: Page, id = "root") {
   await page.evaluate((id) => {
     (window as any).__komuboard.canvas.selectById(id);
-    // Model selecting canvas content, rather than leaving keyboard focus on a folding button.
+    // Model selecting canvas content, rather than leaving keyboard focus on a previous control.
     const active = document.activeElement as HTMLElement | null;
-    if (active?.closest(".branch-layer")) active.blur();
+    active?.blur();
   }, id);
 }
 const editor = (page: Page) => page.locator(".komu-text-editor[contenteditable=true]");
