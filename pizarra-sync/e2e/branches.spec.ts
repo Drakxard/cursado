@@ -1098,9 +1098,10 @@ test("drag folds and carries descendants; far drop detaches; new text joins its 
   expect(Number(grandchild?.y) - Number(child?.y)).toBe(0);
   await toggle(a.page, "child").click();
   await expect(a.page.locator('.komu-text[data-id="grandchild"]')).toBeVisible();
-  await a.page.keyboard.press("t");
-  const pos = worldToScreen(cal, Number(grandchild?.x), Number(grandchild?.y) + 50);
-  await a.page.mouse.click(pos.x, pos.y);
+  // Place text in world coordinates; the far drag can move the viewport while expanding.
+  await a.page.evaluate(point => {
+    (window as any).__komuboard.canvas.textLayer.editOrCreate(point);
+  }, { x: Number(grandchild?.x), y: Number(grandchild?.y) + 50 });
   await expect(editor(a.page)).toBeFocused();
   await editor(a.page).fill("Nuevo cercano");
   await editor(a.page).press("Control+Enter");
