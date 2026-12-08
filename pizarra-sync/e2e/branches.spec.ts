@@ -70,7 +70,12 @@ async function seed(page: Page, rows: Record<string, unknown>[] = [], origin?: s
   }, { rows, origin });
 }
 async function select(page: Page, id = "root") {
-  await page.evaluate((id) => (window as any).__komuboard.canvas.selectById(id), id);
+  await page.evaluate((id) => {
+    (window as any).__komuboard.canvas.selectById(id);
+    // Model selecting canvas content, rather than leaving keyboard focus on a folding button.
+    const active = document.activeElement as HTMLElement | null;
+    if (active?.closest(".branch-layer")) active.blur();
+  }, id);
 }
 const editor = (page: Page) => page.locator(".komu-text-editor[contenteditable=true]");
 const toggle = (page: Page, id = "root") => page.locator(`[data-branch-toggle="${id}"]`);
@@ -1199,9 +1204,14 @@ test("manual sibling placement keeps the exact drop and new rows ignore distant 
     });
     expect(await objJSON(a.page, "second")).toMatchObject({ x: 540, y: 250, branchParent: "root" });
     expect((await objJSON(a.page, "second"))?.branchAutoShift).toBeUndefined();
-    expect(await objJSON(a.page, "root")).toEqual(root);
+    const { branchArea: oldArea, ...rootContent } = root!;
+    const { branchArea: newArea, ...afterContent } = (await objJSON(a.page, "root"))!;
+    expect(afterContent).toEqual(rootContent);
+    expect((newArea as any).width).toBeGreaterThanOrEqual((oldArea as any).width);
+    expect((newArea as any).height).toBeGreaterThanOrEqual((oldArea as any).height);
     expect(await objJSON(a.page, "first")).toEqual(first);
     await a.page.keyboard.press("Control+z");
+    expect(await objJSON(a.page, "root")).toEqual(root);
     expect(await objJSON(a.page, "second")).toMatchObject({ x: 390, y: 230, branchParent: "root" });
     await toggle(a.page, "first").click(); // The deep content is now visible in the tree, far to the right.
     await select(a.page, "root");
@@ -1513,6 +1523,13 @@ test("folding restores expansion spacing across reload and preserves a later man
     await a.page.keyboard.press("Control+z");
     expect((await objJSON(a.page, "lower"))!.y).toBe(displaced);
     await a.page.keyboard.press("Control+Shift+z");
+    expect((await objJSON(a.page, "lower"))!.y).toBe(160);
+    await toggle(a.page, "upper").click();
+    await toggle(a.page).click(); // Fold the ancestor, then restore its open descendants.
+    expect((await objJSON(a.page, "lower"))!.y).toBe(160);
+    await toggle(a.page).click();
+    expect(Number((await objJSON(a.page, "lower"))!.y)).toBeGreaterThan(160);
+    await toggle(a.page, "upper").click();
     expect((await objJSON(a.page, "lower"))!.y).toBe(160);
     await toggle(a.page, "upper").click();
     await select(a.page, "lower");
