@@ -1031,7 +1031,7 @@ export class BoardCanvas {
     window.addEventListener("blur", this.onWindowBlur);
   }
 
-  // ---- eraser: a click deletes the object under the pointer; a drag deletes everything its path
+  // ---- eraser: a click deletes ink under the pointer; a drag deletes strokes its path
   //      crosses. Each pointer event commits its hits to the doc immediately (one transaction → peers
   //      see the erasure in realtime); the raised captureTimeout merges the whole swipe into ONE undo
   //      step. A faint ghost trail follows the cursor and fades/shrinks away on its own (eraserTail). ----
@@ -1076,7 +1076,7 @@ export class BoardCanvas {
   }
 
   /** Sample the segment between two world points (≈ every 4 px on screen) so a fast drag erases
-   *  everything it sweeps over instead of skipping objects between pointermove events. */
+   *  strokes along its path without skipping ink between pointermove events. */
   private eraseAlongSegment(
     x1: number,
     y1: number,

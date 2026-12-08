@@ -1499,21 +1499,21 @@ test("folding restores expansion spacing across reload and preserves a later man
     await seed(a.page, [
       { id: "upper", x: 390, y: 100, runs: [{ text: "Upper" }], branchParent: "root", branchCollapsed: true },
       { id: "detail", x: 700, y: 100, width: 300, runs: [{ text: "One\nTwo\nThree\nFour" }], branchParent: "upper" },
-      { id: "lower", x: 390, y: 145, width: 650, runs: [{ text: "Lower" }], branchParent: "root" },
-      { id: "nested", x: 1100, y: 145, runs: [{ text: "Nested" }], branchParent: "lower" },
+      { id: "lower", x: 390, y: 160, width: 650, runs: [{ text: "Lower" }], branchParent: "root" },
+      { id: "nested", x: 1100, y: 160, runs: [{ text: "Nested" }], branchParent: "lower" },
     ], "legacy-fixture");
     await toggle(a.page, "upper").click();
     const displaced = Number((await objJSON(a.page, "lower"))!.y);
-    expect(displaced).toBeGreaterThan(145);
+    expect(displaced).toBeGreaterThan(160);
     await a.page.reload();
     await expect(toggle(a.page, "upper")).toHaveText("<");
     await toggle(a.page, "upper").click();
-    expect((await objJSON(a.page, "lower"))!.y).toBe(145);
-    expect((await objJSON(a.page, "nested"))!.y).toBe(145);
+    expect((await objJSON(a.page, "lower"))!.y).toBe(160);
+    expect((await objJSON(a.page, "nested"))!.y).toBe(160);
     await a.page.keyboard.press("Control+z");
     expect((await objJSON(a.page, "lower"))!.y).toBe(displaced);
     await a.page.keyboard.press("Control+Shift+z");
-    expect((await objJSON(a.page, "lower"))!.y).toBe(145);
+    expect((await objJSON(a.page, "lower"))!.y).toBe(160);
     await toggle(a.page, "upper").click();
     await select(a.page, "lower");
     await a.page.evaluate(() => {
