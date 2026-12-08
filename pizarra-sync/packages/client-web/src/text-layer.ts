@@ -1,4 +1,3 @@
-import { installSpelling } from './spelling';
 import { BranchLayer, type BranchRect } from './branch-layer';
 import { paintStudy } from "./study-render";
 import { studyPdfRuns } from './study-pdf-link';
@@ -2555,8 +2554,6 @@ export class TextLayer {
     this.openEditor(session);
   }
 
-  private disposeSpelling: (() => void) | undefined;
-
   private openEditor(
     session: Omit<EditSession, "el" | "editable">,
     seedHtml = "",
@@ -2592,20 +2589,19 @@ export class TextLayer {
       editable = document.createElement("div");
       editable.className = "komu-text-body";
       editable.contentEditable = "true";
-      editable.spellcheck = false;
       editable.innerHTML = seedHtml;
       el.appendChild(editable);
     } else {
       el.contentEditable = "true";
-      el.spellcheck = false;
       el.innerHTML = seedHtml;
       editable = el;
     }
+    // Let the browser underline misspellings and offer its native correction menu.
+    editable.lang = "es-AR";
+    editable.spellcheck = true;
     this.hideStickyGhost(); // the real note replaces the placement preview
     this.root.appendChild(el);
     this.edit = { ...session, el, editable };
-    this.disposeSpelling?.();
-    this.disposeSpelling = installSpelling(editable);
     this.updateDisplayVisibility(); // hide the existing box's display copy while the editor stands in
     this.updateResizeChrome(); // hide the resize handles while editing
     this.layout(
@@ -2708,7 +2704,7 @@ export class TextLayer {
     editable.addEventListener("blur", (e) => {
       // Focus moving into the toolbar / a popover (e.g. the size input) must not commit the box.
       const next = (e as FocusEvent).relatedTarget as HTMLElement | null;
-      if (next?.closest(".komu-text-bar, .ctb-pop, komu-color-picker, .study-spelling-menu")) return;
+      if (next?.closest(".komu-text-bar, .ctb-pop, komu-color-picker")) return;
       // Focus moving into a tool picker (shape menu / place bars) DOES commit the box, but must not
       // also revert the tool to select: the revert would synchronously hide the menu before the
       // picked item's click registers, so e.g. picking the arrow after placing a shape silently
@@ -5340,8 +5336,6 @@ export class TextLayer {
     const e = this.edit;
     if (!e) return;
     this.edit = null;
-    this.disposeSpelling?.();
-    this.disposeSpelling = undefined;
     this.bar.hide();
     document.removeEventListener("selectionchange", this.onSelChange);
     if (this.editTimer !== null) {
@@ -5422,7 +5416,6 @@ export class TextLayer {
   destroy(): void {
     this.destroyed = true;
     this.pendingBranchLayouts.clear();
-    this.disposeSpelling?.();
     window.removeEventListener("pointermove", this.onGroupResizeMove);
     window.removeEventListener("pointerup", this.onGroupResizeUp);
     window.removeEventListener("pointermove", this.onGroupRotateMove);

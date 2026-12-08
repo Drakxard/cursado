@@ -2022,7 +2022,7 @@ test('Study zoom stays inside the board over toolbars, scrollable panels and foc
 })
 
 
-test('Study spelling underlines Spanish mistakes and corrects a tapped word with formatting and undo', { timeout: 60000 }, async t => {
+test('Study spelling uses browser corrections and preserves formatting and undo', { timeout: 60000 }, async t => {
   const { page, errors } = await pageRegression(t, 'spelling')
   await page.goto(origin + '/study-fixture?board=spelling'); await loaded(page)
   const frame = engine(page)
@@ -2032,14 +2032,20 @@ test('Study spelling underlines Spanish mistakes and corrects a tapped word with
     el.innerHTML = '<b>camion</b> casa'
     el.dispatchEvent(new InputEvent('input', { bubbles: true }))
   })
-  await expect.poll(() => frame.evaluate(() => CSS.highlights.get('study-spelling')?.size), { timeout: 20000 }).toBe(1)
+  await expect(editor).toHaveAttribute('spellcheck', 'true')
+  await expect(editor).toHaveAttribute('lang', 'es-AR')
   await expect(editor).toBeFocused()
-  // Highlights do not add spans or spelling marks to the persisted text.
   assert.equal(await editor.innerHTML(), '<b>camion</b> casa')
+  // Native browser menus are outside the page DOM. Verify the board allows the default menu.
+  assert.equal(await editor.evaluate(el => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))), true)
   await editor.locator('b').click()
-  const correction = frame.getByRole('button', { name: 'cami\u00f3n', exact: true })
-  await expect(correction).toBeVisible({ timeout: 20000 })
-  await correction.click()
+  await expect(frame.locator('.study-spelling-menu')).toHaveCount(0)
+  // Simulate the browser's text replacement; its spelling dictionaries are OS/profile dependent.
+  await editor.evaluate(el => {
+    const range = document.createRange(); range.selectNodeContents(el.querySelector('b'))
+    const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range)
+    document.execCommand('insertText', false, 'cami\u00f3n')
+  })
   await expect(editor).toHaveText('cami\u00f3n casa')
   await expect(editor.locator('b')).toHaveText('cami\u00f3n')
   await expect(editor).toBeFocused()
