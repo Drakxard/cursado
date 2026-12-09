@@ -362,7 +362,35 @@ for (const state of ["open", "collapsed", "leaf"] as const) {
 }
 
 
-for (const enabled of [false, true]) for (const movingEnabled of [false, true]) test(`horizontal proximity requires tree membership (target: ${enabled}, moving: ${movingEnabled})`, async ({ browser }) => {
+for (const movingTree of [false, true]) test(`a tall image attaches beside an existing tree leaf (moving tree: ${movingTree})`, async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-image-association"), {
+    viewport: { width: 2200, height: 1400 },
+  });
+  try {
+    await seed(a.page, [
+      { id: "root", x: 100, y: 350, runs: [{ text: "Examenes" }] },
+      { id: "partial", x: 400, y: 350, branchParent: "root", runs: [{ text: "Parcial 1" }] },
+      { id: "image", type: "image", x: 1200, y: 100, width: 600, height: 900,
+        src: "missing.png", branchEnabled: movingTree },
+    ]);
+    await select(a.page, "image");
+    await a.page.evaluate(() => {
+      const { textLayer } = (window as any).__komuboard.canvas;
+      const from = textLayer.branchBounds("image", true), to = textLayer.branchBounds("partial", true);
+      textLayer.beginMove({ x: from.x, y: from.y });
+      textLayer.moveTo({ x: to.x + to.width + 15, y: 100 });
+    });
+    await expect(a.page.locator('.komu-text[data-id="partial"]')).toHaveClass(/branch-association-candidate/);
+    await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.endMove());
+    expect((await objJSON(a.page, "image"))?.branchParent).toBe("partial");
+    expect((await objJSON(a.page, "image"))?.branchEnabled).toBe(true);
+    await a.page.keyboard.press("Control+z");
+    expect((await objJSON(a.page, "image"))?.branchParent).toBeUndefined();
+    expect((await objJSON(a.page, "image"))?.x).toBe(1200);
+  } finally { await a.close(); }
+});
+
+for (const enabled of [false, true]) for (const movingEnabled of [false, true]) test(`horizontal proximity requires a tree destination (target: ${enabled}, moving: ${movingEnabled})`, async ({ browser }) => {
   for (const scale of [.6, 1.4]) {
     const a = await connectPeer(browser, uniqueRoom("branch-horizontal"));
     try {
@@ -379,10 +407,10 @@ for (const enabled of [false, true]) for (const movingEnabled of [false, true]) 
         textLayer.moveTo({ x: to.x + to.width + 6, y: to.y + (to.height - from.height) / 2 });
       }, scale);
       const target = a.page.locator('.komu-text[data-id="target"]');
-      if (enabled && movingEnabled) await expect(target).toHaveClass(/branch-association-candidate/);
+      if (enabled) await expect(target).toHaveClass(/branch-association-candidate/);
       else await expect(target).not.toHaveClass(/branch-association-candidate/);
       await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.endMove());
-      expect((await objJSON(a.page, "moving"))?.branchParent).toBe(enabled && movingEnabled ? "target" : undefined);
+      expect((await objJSON(a.page, "moving"))?.branchParent).toBe(enabled ? "target" : undefined);
       await a.page.keyboard.press("Control+z");
       expect((await objJSON(a.page, "moving"))?.branchParent).toBeUndefined();
       expect((await objJSON(a.page, "moving"))?.x).toBe(100);

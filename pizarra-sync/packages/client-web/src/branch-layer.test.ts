@@ -35,17 +35,17 @@ function fixture() {
 }
 
 describe("horizontal branch association", () => {
-  it("does not preview or attach ordinary content beside a tree or inside its area", () => {
-    for (const rect of [
-      { x: 530, y: 80, width: 315, height: 105 },
-      { x: 620, y: 100, width: 315, height: 105 },
-    ]) {
+  it("attaches ordinary content beside a tree or inside its open area", () => {
+    for (const [rect, parent] of [
+      [{ x: 530, y: 80, width: 315, height: 105 }, "entropy"],
+      [{ x: 620, y: 100, width: 315, height: 105 }, "root"],
+    ] as const) {
       const { doc, layer, drop } = fixture();
       objectsMap(doc).get("note")!.delete("branchEnabled");
-      drop(rect);
-      expect((layer as unknown as { dropTarget?: string }).dropTarget).toBeUndefined();
-      expect(objectsMap(doc).get("note")!.get("branchParent")).toBeUndefined();
-      expect(objectsMap(doc).get("note")!.get("branchEnabled")).toBeUndefined();
+      expect(drop(rect)).toBe(parent);
+      expect((layer as unknown as { dropTarget?: string }).dropTarget).toBe(parent);
+      expect(objectsMap(doc).get("note")!.get("branchParent")).toBe(parent);
+      expect(objectsMap(doc).get("note")!.get("branchEnabled")).toBe(true);
       doc.destroy();
     }
   });

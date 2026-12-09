@@ -82,8 +82,6 @@ export class BranchLayer {
   }
 
   private targetAt(rect: BranchRect, moving: Set<string>): string | undefined {
-    // Moving ordinary board content must not implicitly turn it into a tree.
-    if (![...moving].some(id => this.index.enabled.has(id))) return undefined;
     let target: string | undefined, best = Infinity;
     const center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     // A nearby row to the left is a more precise destination than its parent's
@@ -242,7 +240,6 @@ export class BranchLayer {
   }
 
   associate(id: string): void {
-    if (!this.index.enabled.has(id)) return;
     const r = this.host.bounds(id);
     if (!r) return;
     const parent = this.index.parents.get(id);
@@ -250,7 +247,8 @@ export class BranchLayer {
     const exclude = this.index.descendants(id); exclude.add(id);
     const actual = this.dragRect ? this.targetAt(this.dragRect, new Set([...this.dragMoving, ...exclude])) : undefined;
     const target = actual === this.dropTarget && actual && this.acceptsChildren(actual, exclude) ? actual : undefined;
-    if (target && target !== parent) {
+    // A deliberate drop makes spatial membership an explicit tree connection.
+    if (target && (target !== parent || this.index.spatial.has(id))) {
       setBranchParent(this.host.doc, id, target);
     }
     if (target) {
