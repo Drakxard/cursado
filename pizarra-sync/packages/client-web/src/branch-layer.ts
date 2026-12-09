@@ -82,6 +82,8 @@ export class BranchLayer {
   }
 
   private targetAt(rect: BranchRect, moving: Set<string>): string | undefined {
+    // Moving ordinary board content must not implicitly turn it into a tree.
+    if (![...moving].some(id => this.index.enabled.has(id))) return undefined;
     let target: string | undefined, best = Infinity;
     const center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     // A nearby row to the left is a more precise destination than its parent's
@@ -94,7 +96,7 @@ export class BranchLayer {
       if (!row) continue;
       const gap = rect.x - (row.x + row.width);
       const offset = Math.max(0, rect.y - (row.y + row.height), row.y - (rect.y + rect.height));
-      // Plain leaf nodes can receive their first child. Compare vertical spans
+      // Tree leaf nodes can receive their first child. Compare vertical spans
       // so a short title can associate beside the middle of a multiline note.
       if (gap < 0 || gap > 180 || offset > 0) continue;
       const blocked = [...objectsMap(this.host.doc).keys()].some(other => {
@@ -122,7 +124,7 @@ export class BranchLayer {
 
   private acceptsChildren(id: string, exclude: Set<string>): boolean {
     const map = objectsMap(this.host.doc).get(id);
-    if (!map || exclude.has(id) || !this.isVisible(id) || map.get("locked") === true ||
+    if (!map || !this.index.enabled.has(id) || exclude.has(id) || !this.isVisible(id) || map.get("locked") === true ||
       map.get("type") === "connector" || map.get("type") === "stroke") return false;
     // An empty text editor must not become an invisible association target.
     if (map.get("type") === "text" && !map.get("shape") && !map.get("bg")) {
@@ -240,6 +242,7 @@ export class BranchLayer {
   }
 
   associate(id: string): void {
+    if (!this.index.enabled.has(id)) return;
     const r = this.host.bounds(id);
     if (!r) return;
     const parent = this.index.parents.get(id);

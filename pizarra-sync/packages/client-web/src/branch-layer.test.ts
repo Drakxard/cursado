@@ -14,6 +14,7 @@ function fixture() {
   for (const [id, rect] of bounds) addText(doc, {
     id, type: "text", ...rect, runs: [{ text: id }], fontSize: 24,
     fontFamily: "Arial", align: "left", authorId: "test",
+    ...(id === "note" ? { branchEnabled: true } : {}),
     ...(id === "entropy" || id === "length" ? { branchParent: "root" } : {}),
     ...(id === "root" ? { branchArea: { x: 200, y: -60, width: 800, height: 500 } } : {}),
   });
@@ -34,6 +35,32 @@ function fixture() {
 }
 
 describe("horizontal branch association", () => {
+  it("does not preview or attach ordinary content beside a tree or inside its area", () => {
+    for (const rect of [
+      { x: 530, y: 80, width: 315, height: 105 },
+      { x: 620, y: 100, width: 315, height: 105 },
+    ]) {
+      const { doc, layer, drop } = fixture();
+      objectsMap(doc).get("note")!.delete("branchEnabled");
+      drop(rect);
+      expect((layer as unknown as { dropTarget?: string }).dropTarget).toBeUndefined();
+      expect(objectsMap(doc).get("note")!.get("branchParent")).toBeUndefined();
+      expect(objectsMap(doc).get("note")!.get("branchEnabled")).toBeUndefined();
+      doc.destroy();
+    }
+  });
+
+  it("does not turn an ordinary destination into a tree", () => {
+    const { doc, bounds, layer, drop } = fixture();
+    objectsMap(doc).get("entropy")!.delete("branchParent");
+    // Keep the ordinary row outside the root's spatial contents.
+    bounds.set("entropy", { x: 1800, y: 100, width: 120, height: 30 });
+    expect(drop({ x: 2030, y: 80, width: 315, height: 105 })).toBeUndefined();
+    expect((layer as unknown as { dropTarget?: string }).dropTarget).toBeUndefined();
+    expect(objectsMap(doc).get("entropy")!.get("branchEnabled")).toBeUndefined();
+    doc.destroy();
+  });
+
   it("accepts touching and nearby closed titles and opens only on drop", () => {
     for (const gap of [0, 2, 6, 90, 180]) {
       const { doc, bounds, layer, drop } = fixture();
