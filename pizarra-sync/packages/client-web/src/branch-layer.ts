@@ -72,6 +72,10 @@ export class BranchLayer {
     for (const id of this.index.enabled) {
       const map = objectsMap(this.host.doc).get(id), host = this.host.bounds(id), area = this.area(id);
       if (!map || map.get("locked") === true || !host || !area || this.index.collapsed.has(id)) continue;
+      // Remember ownership before growing any areas. Open branches need the same
+      // protection as folded branches when another node creates overlapping space.
+      const contents = [...this.index.children.get(id) ?? []];
+      if (JSON.stringify(map.get("branchAreaContents")) !== JSON.stringify(contents)) map.set("branchAreaContents", contents);
       const next = { ...area, x: area.x - host.x, y: area.y - host.y };
       if (JSON.stringify(map.get("branchArea")) !== JSON.stringify(next)) map.set("branchArea", next);
     }
@@ -81,14 +85,16 @@ export class BranchLayer {
     let target: string | undefined, best = Infinity;
     const center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
     // A nearby row to the left is a more precise destination than its parent's
-    // large free area. Compare row tops so multiline notes can follow short titles.
-    for (const id of [...this.index.enabled].sort()) {
+    // large free area. Compare vertical spans to accommodate multiline notes.
+    for (const id of [...objectsMap(this.host.doc).keys()].sort()) {
       if (!this.acceptsChildren(id, moving) || this.index.collapsed.has(id) || this.folded.has(id)) continue;
       const row = this.host.bounds(id);
       if (!row) continue;
       const gap = rect.x - (row.x + row.width);
-      const offset = Math.abs(rect.y - row.y);
-      if (gap < 12 || gap > 180 || offset > Math.max(24, Math.min(rect.height, row.height) * .8)) continue;
+      const offset = Math.max(0, rect.y - (row.y + row.height), row.y - (rect.y + rect.height));
+      // Plain leaf nodes can receive their first child. Compare vertical spans
+      // so a short title can associate beside the middle of a multiline note.
+      if (gap < 4 || gap > 180 || offset > 24) continue;
       const blocked = [...objectsMap(this.host.doc).keys()].some(other => {
         if (moving.has(other) || !this.isVisible(other) || objectsMap(this.host.doc).get(other)?.get("type") === "connector") return false;
         const bounds = this.host.bounds(other);
