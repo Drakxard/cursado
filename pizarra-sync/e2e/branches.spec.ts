@@ -159,8 +159,71 @@ test("Ctrl+Enter toggles multiple roots and dissolves their trees in one undo st
   } finally { await a.close(); }
 });
 
+for (const tree of [false, true]) for (const [key, vx, vy] of [
+  ["ArrowDown", 0, 1], ["ArrowUp", 0, -1], ["ArrowRight", 1, 0], ["ArrowLeft", -1, 0],
+] as const) test(`spatial arrows select the closest element (${key}, tree root: ${tree})`, async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-nearest-navigation"));
+  try {
+    const row = (id: string, forward: number, cross: number) => ({
+      id, x: 1000 + vx * forward + (vy ? cross : 0),
+      y: 1000 + vy * forward + (vx ? cross : 0),
+      width: 100, height: 40, runs: [{ text: id }],
+    });
+    await seed(a.page, [
+      { ...row("root", 0, 0), branchEnabled: tree },
+      row("near", 100, 90),
+      row("aligned", 200, 0),
+      row("lateral", 10, 1400),
+    ]);
+    await select(a.page);
+    await a.page.keyboard.press(key);
+    expect(await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.selectedIds())).toEqual(["near"]);
+    expect((await objJSON(a.page, "root"))?.x).toBe(1000);
+    expect((await objJSON(a.page, "root"))?.y).toBe(1000);
+  } finally { await a.close(); }
+});
+
+for (const [key, vx, vy] of [
+  ["ArrowDown", 0, 1], ["ArrowUp", 0, -1], ["ArrowRight", 1, 0], ["ArrowLeft", -1, 0],
+] as const) test(`spatial arrows ignore closer elements outside the viewport (${key})`, async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-visible-navigation"));
+  try {
+    await seed(a.page, [
+      { id: "root", x: 100, y: 160, width: 40, height: 40, runs: [{ text: "A" }] },
+      { id: "outside", x: 100, y: 160, width: 40, height: 40, runs: [{ text: "B" }] },
+      { id: "inside", x: 100, y: 160, width: 40, height: 40, runs: [{ text: "C" }] },
+    ]);
+    await select(a.page);
+    const view = await a.page.evaluate(async ({ vx, vy }) => {
+      const { canvas, doc } = (window as any).__komuboard;
+      const view = canvas.viewport.worldViewport();
+      const cx = vx ? view.x + (vx > 0 ? view.width - 60 : 60) : view.x + view.width / 2;
+      const cy = vy ? view.y + (vy > 0 ? view.height - 60 : 60) : view.y + view.height / 2;
+      doc.transact(() => {
+        for (const [id, forward, cross] of [["root", 0, 0], ["outside", 100, 0], ["inside", 20, 150]] as const) {
+          const map = doc.getMap("objects").get(id);
+          map.set("x", cx + vx * forward + (vy ? cross : 0) - 20);
+          map.set("y", cy + vy * forward + (vx ? cross : 0) - 20);
+        }
+      });
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      return view;
+    }, { vx, vy });
+    await a.page.keyboard.press(key);
+    expect(await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.selectedIds())).toEqual(["inside"]);
+    expect(await a.page.evaluate(() => (window as any).__komuboard.canvas.viewport.worldViewport())).toEqual(view);
+    // With no visible destination left, stay on the current element.
+    await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").delete("inside"));
+    await select(a.page);
+    await a.page.keyboard.press(key);
+    expect(await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.selectedIds())).toEqual(["root"]);
+  } finally { await a.close(); }
+});
+
 test("vertical arrows traverse mixed ordinary elements and tree roots in both directions", async ({ browser }) => {
-  const a = await connectPeer(browser, uniqueRoom("branch-mixed-navigation"));
+  const a = await connectPeer(browser, uniqueRoom("branch-mixed-navigation"), {
+    viewport: { width: 1800, height: 1100 },
+  });
   try {
     await seed(a.page, [
       { id: "before", x: 100, y: 30, runs: [{ text: "Before" }] },
@@ -169,6 +232,12 @@ test("vertical arrows traverse mixed ordinary elements and tree roots in both di
       { id: "second", x: 100, y: 440, branchEnabled: true, runs: [{ text: "Second tree" }] },
       { id: "after", x: 100, y: 580, runs: [{ text: "After" }] },
     ]);
+    await a.page.evaluate(async () => {
+      const { stage, viewport } = (window as any).__komuboard.canvas;
+      stage.position({ x: 0, y: 0 });
+      viewport.scheduleSync(true);
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    });
     const selected = () => a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.selectedIds());
     await select(a.page, "before");
     for (const id of ["root", "between", "second", "after"]) {
