@@ -47,7 +47,6 @@ export class BranchLayer {
   readonly expanded = new Set<string>();
   /** Find reveals are local and independent of drag previews and saved folding. */
   readonly searchExpanded = new Set<string>();
-  private dragRect?: BranchRect;
   private dragPoint?: { x: number; y: number };
   private dragMoving = new Set<string>();
 
@@ -82,45 +81,24 @@ export class BranchLayer {
     }
   }
 
-  private targetAt(rect: BranchRect, moving: Set<string>, point?: { x: number; y: number }): string | undefined {
-    let target: string | undefined, best = Infinity, bestGap = Infinity;
-    const center = point ?? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-    // A nearby row to the left is a more precise destination than its parent's
-    // large free area. Compare vertical spans to accommodate multiline notes.
-    for (const id of [...objectsMap(this.host.doc).keys()].sort()) {
-      // A closed row is still a visible horizontal destination. Its hidden area
-      // remains excluded below; only dropping beside the title opens the branch.
+  private targetAt(point: { x: number; y: number }, moving: Set<string>): string | undefined {
+    let target: string | undefined, best = Infinity, bestAlignment = Infinity;
+    for (const id of [...this.index.enabled].sort()) {
       if (!this.acceptsChildren(id, moving) || this.folded.has(id)) continue;
       const row = this.host.bounds(id);
       if (!row) continue;
-      const gap = rect.x - (row.x + row.width);
-      const offset = Math.max(0, rect.y - (row.y + row.height), row.y - (rect.y + rect.height));
-      // Tree leaf nodes can receive their first child. Compare vertical spans
-      // so a short title can associate beside the middle of a multiline note.
-      if (gap < 0 || gap > 180 || offset > 0) continue;
-      const blocked = [...objectsMap(this.host.doc).keys()].some(other => {
-        if (moving.has(other) || !this.isVisible(other) || objectsMap(this.host.doc).get(other)?.get("type") === "connector") return false;
-        const bounds = this.host.bounds(other);
-        return bounds && rect.x < bounds.x + bounds.width && rect.x + rect.width > bounds.x &&
-          rect.y < bounds.y + bounds.height && rect.y + rect.height > bounds.y;
-      });
-      if (blocked) continue;
-      // A tall image can overlap several rows. Aim with the cursor rather than
-      // always choosing the row closest to the image's left edge.
-      const score = Math.abs(center.y - (row.y + row.height / 2));
-      if (score < best || (score === best && gap < bestGap)) {
-        best = score; bestGap = gap; target = id;
+      const gap = point.x - (row.x + row.width);
+      const offset = Math.max(0, row.y - point.y, point.y - (row.y + row.height));
+      // Only the cursor determines horizontal proximity. Large or overlapping
+      // objects and saved branch areas must not choose a different destination.
+      if (gap < 0 || gap > 180 || offset > 48) continue;
+      const score = Math.hypot(gap, offset);
+      const alignment = Math.abs(point.y - (row.y + row.height / 2));
+      const deeper = score === best && alignment === bestAlignment && target && this.index.descendants(target).has(id);
+      if (score < best || (score === best && (alignment < bestAlignment ||
+          (alignment === bestAlignment && deeper)))) {
+        best = score; bestAlignment = alignment; target = id;
       }
-    }
-    if (target) return target;
-    best = Infinity;
-    for (const id of [...this.index.enabled].sort()) {
-      if (!this.acceptsChildren(id, moving) || this.index.collapsed.has(id) || this.folded.has(id)) continue;
-      const area = this.area(id);
-      if (!area || center.x < area.x || center.x > area.x + area.width ||
-          center.y < area.y || center.y > area.y + area.height) continue;
-      const score = area.width * area.height;
-      if (score < best) { best = score; target = id; }
     }
     return target;
   }
@@ -138,9 +116,8 @@ export class BranchLayer {
   }
 
   /** Pointer capture keeps DOM enter events on the canvas during a drag; hit-test controls in world space. */
-  dragOver(point: { x: number; y: number }, moving: Set<string>, rect?: BranchRect, _id?: string): void {
+  dragOver(point: { x: number; y: number }, moving: Set<string>, _rect?: BranchRect, _id?: string): void {
     this.dragActive = true;
-    this.dragRect = rect;
     this.dragPoint = { ...point };
     this.dragMoving = new Set(moving);
     // Rearranging existing contents keeps their owner until explicitly detached.
@@ -148,7 +125,7 @@ export class BranchLayer {
       const parent = this.index.parents.get(id);
       return parent && !moving.has(parent);
     });
-    const target = rect && !bound ? this.targetAt(rect, moving, this.dragPoint) : undefined;
+    const target = !bound ? this.targetAt(this.dragPoint, moving) : undefined;
     // Never retain a target after leaving its actual hit area.
     this.dropTarget = target;
   }
@@ -157,7 +134,6 @@ export class BranchLayer {
     this.dropTarget = undefined;
     this.dragActive = false;
     this.expanded.clear();
-    this.dragRect = undefined;
     this.dragPoint = undefined;
     this.dragMoving.clear();
   }
@@ -257,7 +233,7 @@ export class BranchLayer {
     const parent = this.index.parents.get(id);
     // Commit precisely the destination shown during the last drag update.
     const exclude = this.index.descendants(id); exclude.add(id);
-    const actual = this.dragRect ? this.targetAt(this.dragRect, new Set([...this.dragMoving, ...exclude]), this.dragPoint) : undefined;
+    const actual = this.dragPoint ? this.targetAt(this.dragPoint, new Set([...this.dragMoving, ...exclude])) : undefined;
     const target = actual === this.dropTarget && actual && this.acceptsChildren(actual, exclude) ? actual : undefined;
     // A deliberate drop makes spatial membership an explicit tree connection.
     if (target && (target !== parent || this.index.spatial.has(id))) {

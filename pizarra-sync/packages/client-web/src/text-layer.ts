@@ -3169,15 +3169,6 @@ export class TextLayer {
     if (notify) this.opts.onSelectionChange?.();
     return true;
   }
-  deleteSelected(): void {
-    if (this.branches.deleteEdge()) return;
-    if (!this.selected.size) return;
-    const ids = [...this.selected];
-    this.selected.clear();
-    deleteObjects(this.opts.doc, ids); // observer re-renders without them
-    this.opts.onSelectionChange?.();
-  }
-
   private refreshSelectionChrome(): void {
     const grouped = this.selectionGroupId() !== null && !this.hasLockedSelection();
     for (const [id, el] of this.els) {

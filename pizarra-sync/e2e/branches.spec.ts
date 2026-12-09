@@ -79,6 +79,111 @@ async function select(page: Page, id = "root") {
 }
 const editor = (page: Page) => page.locator(".komu-text-editor[contenteditable=true]");
 const toggle = (page: Page, id = "root") => page.locator(`[data-branch-toggle="${id}"]`);
+const deletePrompt = (page: Page) => page.locator("[data-branch-delete] dialog");
+
+test("Enter confirms deletion of a folded tree and all its hidden contents in one undo step", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-delete-all"));
+  try {
+    await seed(a.page, [
+      { id: "child", x: 390, y: 160, branchParent: "root", runs: [{ text: "Hijo" }] },
+      { id: "detail", x: 650, y: 160, branchParent: "child", runs: [{ text: "Oculto" }] },
+      { id: "image", type: "image", x: 650, y: 300, width: 100, height: 100,
+        src: "missing.png", branchParent: "child" },
+      { id: "ink", type: "stroke", points: [420, 220, 460, 230], width: 3,
+        opacity: 1, style: "solid", color: "#000000" },
+      { id: "unrelated", x: 100, y: 700, runs: [{ text: "Conservar" }] },
+    ]);
+    await toggle(a.page).click();
+    const before = await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").toJSON());
+    await select(a.page);
+    await a.page.keyboard.press("Delete");
+    await expect(deletePrompt(a.page)).toBeVisible();
+    await expect(deletePrompt(a.page).getByRole("button", { name: "Borrar todo", exact: true })).toBeFocused();
+    expect(await objJSON(a.page, "root")).not.toBeNull();
+    await a.page.keyboard.press("Enter");
+    await expect(deletePrompt(a.page)).toBeHidden();
+    for (const id of ["root", "child", "detail", "image", "ink"]) expect(await objJSON(a.page, id)).toBeNull();
+    expect(await objJSON(a.page, "unrelated")).toEqual(before.unrelated);
+    await a.page.keyboard.press("Control+z");
+    expect(await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").toJSON())).toEqual(before);
+    await a.page.keyboard.press("Control+Shift+z");
+    for (const id of ["root", "child", "detail", "image", "ink"]) expect(await objJSON(a.page, id)).toBeNull();
+  } finally { await a.close(); }
+});
+
+for (const key of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]) test(`deletion choice follows ${key} and Enter detaches contents`, async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-delete-detach"));
+  try {
+    await seed(a.page, [
+      { id: "child", x: 390, y: 160, branchParent: "root", runs: [{ text: "Hijo" }] },
+      { id: "detail", x: 650, y: 160, branchParent: "child", runs: [{ text: "Detalle" }] },
+    ]);
+    const child = await objJSON(a.page, "child"), detail = await objJSON(a.page, "detail");
+    await select(a.page);
+    await a.page.keyboard.press("Backspace");
+    await a.page.keyboard.press(key);
+    await expect(deletePrompt(a.page).getByRole("button", { name: "Desvincular", exact: true })).toBeFocused();
+    await a.page.keyboard.press("Enter");
+    await expect(deletePrompt(a.page)).toBeHidden();
+    expect(await objJSON(a.page, "root")).toBeNull();
+    expect((await objJSON(a.page, "child"))?.branchParent).toBeUndefined();
+    expect(await objJSON(a.page, "child")).toMatchObject({ x: child!.x, y: child!.y });
+    expect(await objJSON(a.page, "detail")).toEqual(detail);
+  } finally { await a.close(); }
+});
+
+for (const all of [false, true]) test(`subbranch deletion supports clicking either choice (all: ${all})`, async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-delete-click"));
+  try {
+    await seed(a.page, [
+      { id: "branch", x: 390, y: 160, branchParent: "root", runs: [{ text: "Subrama" }] },
+      { id: "detail", x: 650, y: 160, branchParent: "branch", runs: [{ text: "Detalle" }] },
+      { id: "sibling", x: 390, y: 500, branchParent: "root", runs: [{ text: "Otra rama" }] },
+    ]);
+    await select(a.page, "branch");
+    await a.page.keyboard.press("Delete");
+    await deletePrompt(a.page).getByRole("button", { name: all ? "Borrar todo" : "Desvincular", exact: true }).click();
+    expect(await objJSON(a.page, "branch")).toBeNull();
+    expect(await objJSON(a.page, "root")).not.toBeNull();
+    expect((await objJSON(a.page, "sibling"))?.branchParent).toBe("root");
+    if (all) expect(await objJSON(a.page, "detail")).toBeNull();
+    else {
+      expect(await objJSON(a.page, "detail")).not.toBeNull();
+      expect((await objJSON(a.page, "detail"))?.branchParent).toBeUndefined();
+    }
+  } finally { await a.close(); }
+});
+
+test("cancel leaves a multiple deletion intact and ordinary elements need no confirmation", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-delete-cancel"));
+  try {
+    await seed(a.page, [
+      { id: "child", x: 390, y: 160, branchParent: "root", runs: [{ text: "Hijo" }] },
+      { id: "other", x: 100, y: 600, runs: [{ text: "Suelto" }] },
+    ]);
+    await select(a.page);
+    await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.selectText("other", true));
+    const before = await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").toJSON());
+    await a.page.keyboard.press("Delete");
+    await expect(deletePrompt(a.page)).toBeVisible();
+    await a.page.keyboard.press("Delete");
+    await expect(deletePrompt(a.page)).toHaveCount(1);
+    await a.page.keyboard.press("Escape");
+    await expect(deletePrompt(a.page)).toBeHidden();
+    expect(await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").toJSON())).toEqual(before);
+    await a.page.keyboard.press("Delete");
+    await deletePrompt(a.page).getByRole("button", { name: "Desvincular", exact: true }).click();
+    expect(await objJSON(a.page, "root")).toBeNull();
+    expect(await objJSON(a.page, "other")).toBeNull();
+    expect((await objJSON(a.page, "child"))?.branchParent).toBeUndefined();
+    await a.page.keyboard.press("Control+z");
+    expect(await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").toJSON())).toEqual(before);
+    await select(a.page, "other");
+    await a.page.keyboard.press("Delete");
+    expect(await objJSON(a.page, "other")).toBeNull();
+    await expect(deletePrompt(a.page)).toBeHidden();
+  } finally { await a.close(); }
+});
 async function pasteRows(page: Page, text: string) {
   await editor(page).evaluate((el, text) => {
     const clipboardData = new DataTransfer();
@@ -333,7 +438,7 @@ for (const collapsed of [false, true]) test(`new overlapping nodes preserve exis
 });
 
 for (const state of ["open", "collapsed", "leaf"] as const) {
-  test(`areas: association accepts only open areas at different zoom levels (${state})`, async ({ browser }) => {
+  test(`cursor chooses nearby titles rather than saved branch areas (${state})`, async ({ browser }) => {
     for (const scale of [.6, 1.4]) {
       const a = await connectPeer(browser, uniqueRoom(`branch-associate-${state}`));
       try {
@@ -353,7 +458,7 @@ for (const state of ["open", "collapsed", "leaf"] as const) {
           branches.preview();
           return [...document.querySelectorAll<HTMLElement>(".branch-association-candidate")].map(el => el.dataset.id);
         }, scale);
-        expect(candidates).toEqual(state === "collapsed" ? [] : ["target"]);
+        expect(candidates).toEqual(state === "open" ? ["existing"] : []);
         expect((await objJSON(a.page, "target"))?.branchCollapsed).toBe(state === "collapsed");
         await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.branches.endDrag());
       } finally { await a.close(); }
@@ -361,6 +466,51 @@ for (const state of ["open", "collapsed", "leaf"] as const) {
   });
 }
 
+
+for (const scale of [.43, 1.1]) for (const destination of ["theory", "subtopic"]) test(`Ctrl+Enter frees an overlapping image for cursor association to ${destination} (scale: ${scale})`, async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-detached-image"), {
+    viewport: { width: 2200, height: 1400 },
+  });
+  try {
+    await seed(a.page, [
+      { id: "theory", x: 400, y: 250, branchParent: "root", runs: [{ text: "Teoria" }] },
+      { id: "subtopic", x: 600, y: 350, branchParent: "theory", runs: [{ text: "Ejercicios" }] },
+      { id: "exam", x: 100, y: 500, runs: [{ text: "Examenes" }] },
+      { id: "partial", x: 400, y: 500, branchParent: "exam", runs: [{ text: "Parcial 1" }] },
+      { id: "image", type: "image", x: 700, y: 500, width: 500, height: 700,
+        src: "missing.png", branchParent: "partial" },
+      { id: "neighbor", type: "image", x: 600, y: 200, width: 600, height: 600,
+        src: "missing.png", branchParent: "partial" },
+    ]);
+    await select(a.page, "image");
+    await a.page.keyboard.press("Control+Enter");
+    expect((await objJSON(a.page, "image"))?.branchParent).toBeUndefined();
+    const placement = await a.page.evaluate(({ scale, destination }) => {
+      const { stage, viewport, textLayer } = (window as any).__komuboard.canvas;
+      stage.scale({ x: scale, y: scale }); viewport.scheduleSync(true);
+      const from = textLayer.branchBounds("image", true), target = textLayer.branchBounds(destination, true);
+      const point = { x: target.x + target.width + 40, y: target.y + target.height / 2 };
+      // Grab deep inside the image: its left/top edge must not determine the target.
+      textLayer.beginMove({ x: from.x + 350, y: from.y + 350 });
+      textLayer.moveTo(point);
+      return { x: point.x - 350, y: point.y - 350 };
+    }, { scale, destination });
+    await expect(a.page.locator(`.komu-text[data-id="${destination}"]`)).toHaveClass(/branch-association-candidate/);
+    await expect(a.page.locator(".branch-association-candidate")).toHaveCount(1);
+    await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.endMove());
+    expect(await objJSON(a.page, "image")).toMatchObject({ ...placement, branchParent: destination });
+    // It stays in the new subbranch until explicitly detached again.
+    await a.page.evaluate(() => {
+      const { textLayer } = (window as any).__komuboard.canvas;
+      const from = textLayer.branchBounds("image", true), target = textLayer.branchBounds("partial", true);
+      textLayer.beginMove({ x: from.x + 350, y: from.y + 350 });
+      textLayer.moveTo({ x: target.x + target.width + 40, y: target.y });
+    });
+    await expect(a.page.locator(".branch-association-candidate")).toHaveCount(0);
+    await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.endMove());
+    expect((await objJSON(a.page, "image"))?.branchParent).toBe(destination);
+  } finally { await a.close(); }
+});
 
 for (const scale of [.6, 1.4]) test(`cursor aims a tall image at any of three nearby trees (scale: ${scale})`, async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-cursor-target"), {
@@ -409,8 +559,8 @@ for (const movingTree of [false, true]) test(`a tall image attaches beside an ex
     await a.page.evaluate(() => {
       const { textLayer } = (window as any).__komuboard.canvas;
       const from = textLayer.branchBounds("image", true), to = textLayer.branchBounds("partial", true);
-      textLayer.beginMove({ x: from.x, y: from.y });
-      textLayer.moveTo({ x: to.x + to.width + 15, y: 100 });
+      textLayer.beginMove({ x: from.x, y: from.y + 250 });
+      textLayer.moveTo({ x: to.x + to.width + 15, y: to.y + to.height / 2 });
     });
     await expect(a.page.locator('.komu-text[data-id="partial"]')).toHaveClass(/branch-association-candidate/);
     await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.endMove());
@@ -860,6 +1010,7 @@ test("images 1–4: immediate editor, independent rich rows, edge selector and r
     await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.selectedIds()),
   ).toEqual(["root"]);
   await a.page.keyboard.press("Delete");
+  await deletePrompt(a.page).getByRole("button", { name: "Desvincular", exact: true }).click();
   await expect.poll(async () => (await objJSON(a.page, "root")) === null).toBe(true);
   await expect(a.page.locator(`.komu-text[data-id="${rows[0].id}"]`)).toBeVisible();
   expect((await objJSON(a.page, detail.id))?.branchParent).toBe(rows[0].id);
@@ -1356,7 +1507,7 @@ test("folded copy remaps the subtree, isolated rows detach, edges delete and SVG
   await a.close();
 });
 
-test("dropping a loose subtree inside an open area associates it at a different zoom", async ({
+test("aiming the cursor beside a title attaches a loose subtree at a different zoom", async ({
   browser,
 }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-snap"), {
@@ -1384,14 +1535,14 @@ test("dropping a loose subtree inside an open area associates it at a different 
   await a.page.evaluate(() => (window as any).__komuboard.canvas.zoomStep(-1));
   const cal = await calibrate(a.page),
     start = worldToScreen(cal, 440, 415),
-    end = worldToScreen(cal, 410, 225);
+    end = worldToScreen(cal, 250, 175);
   await a.page.mouse.move(start.x, start.y);
   await a.page.mouse.down();
   await a.page.mouse.move(end.x, end.y, { steps: 12 });
   await expect(a.page.locator('.komu-text[data-id="root"]')).toHaveClass(/branch-association-candidate/);
   await a.page.mouse.up();
   expect((await objJSON(a.page, "loose"))?.branchParent).toBe("root");
-  expect((await objJSON(a.page, "loose"))?.y).toBeCloseTo(210, 4);
+  expect((await objJSON(a.page, "loose"))?.y).toBeCloseTo(160, 4);
   expect(
     Number((await objJSON(a.page, "detail"))?.x) - Number((await objJSON(a.page, "loose"))?.x),
   ).toBe(260);
@@ -1784,7 +1935,7 @@ test("areas: closed siblings never nest; open space accepts a multiple selection
       const { textLayer } = (window as any).__komuboard.canvas;
       textLayer.selectText("moving-a"); textLayer.selectText("moving-b", true);
       textLayer.beginMove({ x: 100, y: 500 });
-      textLayer.moveTo({ x: 1000, y: 230 });
+      textLayer.moveTo({ x: 850, y: 195 });
       textLayer.endMove();
     });
     expect(await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.branches.index.parents.get("moving-a"))).toBe("target");

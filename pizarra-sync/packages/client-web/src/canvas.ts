@@ -1,4 +1,6 @@
 import Konva from "konva";
+import { createBranchDeleteDialog } from "./ui/branch-delete-dialog";
+import type { CoDialog } from "./dialog";
 import { PenGesture } from "./pen-gesture";
 import { clipboardToText, runsToText } from "./text-runs";
 import * as Y from "yjs";
@@ -2227,11 +2229,28 @@ export class BoardCanvas {
       r.y + r.height <= view.y + view.height;
     if (!visible) this.viewport.zoomToFitBox(r, this.viewport.scale()); // pan to centre; never zoom IN
   }
+  private branchDeleteDialog: CoDialog | null = null;
+
   deleteSelection(): void {
-    this.textLayer.deleteSelected();
-    const connIds = [...this.selectedConnectors];
-    this.selectedConnectors.clear();
-    if (connIds.length) deleteObjects(this.opts.doc, connIds); // observer re-renders without them
+    if (this.branchDeleteDialog || this.textLayer.branches.deleteEdge()) return;
+    const ids = this.selectionIds().filter(id => this.objects.get(id)?.get("locked") !== true);
+    if (!ids.length) return;
+    const commit = (all: boolean): void => {
+      this.textLayer.branches.sync();
+      const index = this.textLayer.branches.index;
+      const targets = new Set(ids.filter(id => this.objects.get(id)?.get("locked") !== true));
+      if (all) for (const id of [...targets]) {
+        const root = index.groupRoots.get(id) ?? id;
+        for (const child of index.descendants(root)) targets.add(child);
+      }
+      this.clearSelection();
+      deleteObjects(this.opts.doc, targets);
+    };
+    const index = this.textLayer.branches.index;
+    const hasContents = ids.some(id => index.children.get(index.groupRoots.get(id) ?? id)?.length);
+    if (hasContents) {
+      this.branchDeleteDialog = createBranchDeleteDialog(commit, () => { this.branchDeleteDialog = null; });
+    } else commit(false);
   }
   /** All currently-selected object ids across both subsystems (text-layer objects + connectors). */
   private selectionIds(): string[] {
@@ -3488,6 +3507,9 @@ export class BoardCanvas {
   }
 
   destroy(): void {
+    this.branchDeleteDialog?.close();
+    this.branchDeleteDialog?.remove();
+    this.branchDeleteDialog = null;
     this.lifetime.abort();
     this.cancelMarquee();
     this.undoManager.destroy();

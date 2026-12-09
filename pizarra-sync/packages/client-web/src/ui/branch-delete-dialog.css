@@ -1,0 +1,4 @@
+[data-branch-delete] .dialog-foot button:focus {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
