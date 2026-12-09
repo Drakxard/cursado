@@ -80,6 +80,27 @@ export class BranchLayer {
   private targetAt(rect: BranchRect, moving: Set<string>): string | undefined {
     let target: string | undefined, best = Infinity;
     const center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    // A nearby row to the left is a more precise destination than its parent's
+    // large free area. Compare row tops so multiline notes can follow short titles.
+    for (const id of [...this.index.enabled].sort()) {
+      if (!this.acceptsChildren(id, moving) || this.index.collapsed.has(id) || this.folded.has(id)) continue;
+      const row = this.host.bounds(id);
+      if (!row) continue;
+      const gap = rect.x - (row.x + row.width);
+      const offset = Math.abs(rect.y - row.y);
+      if (gap < 12 || gap > 180 || offset > Math.max(24, Math.min(rect.height, row.height) * .8)) continue;
+      const blocked = [...objectsMap(this.host.doc).keys()].some(other => {
+        if (moving.has(other) || !this.isVisible(other) || objectsMap(this.host.doc).get(other)?.get("type") === "connector") return false;
+        const bounds = this.host.bounds(other);
+        return bounds && rect.x < bounds.x + bounds.width && rect.x + rect.width > bounds.x &&
+          rect.y < bounds.y + bounds.height && rect.y + rect.height > bounds.y;
+      });
+      if (blocked) continue;
+      const score = gap + offset * 3;
+      if (score < best) { best = score; target = id; }
+    }
+    if (target) return target;
+    best = Infinity;
     for (const id of [...this.index.enabled].sort()) {
       if (!this.acceptsChildren(id, moving) || this.index.collapsed.has(id) || this.folded.has(id)) continue;
       const area = this.area(id);

@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { addText, BranchIndex, objectsMap } from "@komuboard/shared";
+import { BranchLayer, type BranchRect } from "./branch-layer";
+
+function fixture() {
+  const doc = new Y.Doc();
+  const bounds = new Map<string, BranchRect>([
+    ["root", { x: 0, y: 100, width: 100, height: 100 }],
+    ["entropy", { x: 280, y: 100, width: 120, height: 30 }],
+    ["length", { x: 280, y: 300, width: 160, height: 65 }],
+    ["note", { x: 530, y: 80, width: 315, height: 105 }],
+  ]);
+  for (const [id, rect] of bounds) addText(doc, {
+    id, type: "text", ...rect, runs: [{ text: id }], fontSize: 24,
+    fontFamily: "Arial", align: "left", authorId: "test",
+    ...(id === "entropy" || id === "length" ? { branchParent: "root" } : {}),
+    ...(id === "root" ? { branchArea: { x: 200, y: -60, width: 800, height: 500 } } : {}),
+  });
+  // Geometry and document logic do not require rendering the DOM chrome.
+  const layer = Object.assign(Object.create(BranchLayer.prototype), {
+    host: { doc, bounds: (id: string) => bounds.get(id) ?? null },
+    index: new BranchIndex(doc), folded: new Set(), expanded: new Set(),
+    dragMoving: new Set(),
+  }) as BranchLayer;
+  const drop = (rect: BranchRect) => {
+    bounds.set("note", rect);
+    layer.index = new BranchIndex(doc);
+    layer.dragOver({ x: rect.x, y: rect.y }, new Set(["note"]), rect, "note");
+    layer.associate("note");
+    return new BranchIndex(doc).parents.get("note");
+  };
+  return { doc, bounds, layer, drop };
+}
+
+describe("horizontal branch association", () => {
+  it("associates a multiline note with the nearby aligned title", () => {
+    const { doc, drop } = fixture();
+    expect(drop({ x: 530, y: 80, width: 315, height: 105 })).toBe("entropy");
+    doc.destroy();
+  });
+
+  it("keeps a note between rows in the parent's free area", () => {
+    const { doc, drop } = fixture();
+    objectsMap(doc).get("note")!.set("branchParent", "length");
+    expect(drop({ x: 465, y: 150, width: 315, height: 105 })).toBe("root");
+    doc.destroy();
+  });
+
+  it("does not associate an aligned note when it overlaps a neighboring object", () => {
+    const { doc, bounds, drop } = fixture();
+    bounds.set("length", { x: 600, y: 120, width: 160, height: 65 });
+    expect(drop({ x: 530, y: 80, width: 315, height: 105 })).toBe("root");
+    doc.destroy();
+  });
+
+  it("uses the parent area when the title is distant or the note overlaps another row", () => {
+    for (const rect of [
+      { x: 620, y: 100, width: 315, height: 105 },
+      { x: 430, y: 290, width: 315, height: 105 },
+    ]) {
+      const { doc, drop } = fixture();
+      expect(drop(rect)).toBe("root");
+      doc.destroy();
+    }
+  });
+
+  it("excludes folded, locked, moving and hidden rows", () => {
+    for (const state of ["folded", "locked", "moving", "hidden"]) {
+      const { doc, bounds, layer } = fixture();
+      if (state === "folded") layer.folded.add("entropy");
+      if (state === "locked") objectsMap(doc).get("entropy")!.set("locked", true);
+      if (state === "hidden") layer.index.hidden.add("entropy");
+      const moving = new Set(["note", ...(state === "moving" ? ["entropy"] : [])]);
+      layer.dragOver({ x: 530, y: 80 }, moving, bounds.get("note"), "note");
+      layer.associate("note");
+      expect(new BranchIndex(doc).parents.get("note")).toBe("root");
+      doc.destroy();
+    }
+  });
+});
