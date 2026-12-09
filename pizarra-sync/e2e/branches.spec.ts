@@ -132,6 +132,35 @@ test("forward and sibling arrows preserve open subtrees until returning left", a
   } finally { await a.close(); }
 });
 
+for (const collapsed of [false, true]) test(`new overlapping nodes preserve existing spatial ownership (collapsed: ${collapsed})`, async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-preserve-contents"));
+  try {
+    await seed(a.page, [
+      { id: "existing", x: 100, y: 160, runs: [{ text: "Existing branch" }], branchEnabled: true,
+        branchArea: { x: 200, y: -60, width: 700, height: 500 } },
+      { id: "note", x: 420, y: 200, runs: [{ text: "Existing content" }] },
+    ]);
+    await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.branches.saveAreas());
+    expect((await objJSON(a.page, "existing"))?.branchAreaContents).toContain("note");
+    if (collapsed) await toggle(a.page, "existing").click();
+    await select(a.page);
+    await a.page.keyboard.press("Tab");
+    await editor(a.page).fill("New node");
+    await editor(a.page).press("Control+Enter");
+    const node = (await children(a.page))[0];
+    await a.page.evaluate(id => {
+      const { doc, canvas } = (window as any).__komuboard;
+      const map = doc.getMap("objects").get(id);
+      // Expand the new node's area across the existing content.
+      map.set("branchArea", { x: 400 - map.get("x"), y: 180 - map.get("y"), width: 200, height: 150 });
+      canvas.textLayer.branches.sync();
+    }, node.id);
+    expect(await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.branches.index.parents.get("note"))).toBe("existing");
+    if (collapsed) await expect(a.page.locator('.komu-text[data-id="note"]')).toBeHidden();
+    else await expect(a.page.locator('.komu-text[data-id="note"]')).toBeVisible();
+  } finally { await a.close(); }
+});
+
 for (const state of ["open", "collapsed", "leaf"] as const) {
   test(`areas: association accepts only open areas at different zoom levels (${state})`, async ({ browser }) => {
     for (const scale of [.6, 1.4]) {
@@ -161,6 +190,32 @@ for (const state of ["open", "collapsed", "leaf"] as const) {
   });
 }
 
+
+for (const enabled of [false, true]) test(`horizontal proximity associates a short node beside a multiline row (enabled: ${enabled})`, async ({ browser }) => {
+  for (const scale of [.6, 1.4]) {
+    const a = await connectPeer(browser, uniqueRoom("branch-horizontal"));
+    try {
+      await seed(a.page, [
+        { id: "target", x: 700, y: 300, runs: [{ text: "Primera l\u00ednea\nSegunda l\u00ednea\nTercera l\u00ednea\nCuarta l\u00ednea\nQuinta l\u00ednea" }], branchEnabled: enabled },
+        { id: "moving", x: 100, y: 650, runs: [{ text: "Detalle" }] },
+      ]);
+      await a.page.evaluate(scale => {
+        const { stage, viewport, textLayer } = (window as any).__komuboard.canvas;
+        stage.scale({ x: scale, y: scale }); viewport.scheduleSync(true);
+        textLayer.selectText("moving");
+        const from = textLayer.worldRectOf("moving", true), to = textLayer.worldRectOf("target", true);
+        textLayer.beginMove({ x: from.x, y: from.y });
+        textLayer.moveTo({ x: to.x + to.width + 6, y: to.y + (to.height - from.height) / 2 });
+      }, scale);
+      await expect(a.page.locator('.komu-text[data-id="target"]')).toHaveClass(/branch-association-candidate/);
+      await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.endMove());
+      expect((await objJSON(a.page, "moving"))?.branchParent).toBe("target");
+      await a.page.keyboard.press("Control+z");
+      expect((await objJSON(a.page, "moving"))?.branchParent).toBeUndefined();
+      expect((await objJSON(a.page, "moving"))?.x).toBe(100);
+    } finally { await a.close(); }
+  }
+});
 
 test("blank, locked and descendant nodes cannot capture an association", async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-invalid-drop"), { viewport: { width: 2400, height: 1400 } });

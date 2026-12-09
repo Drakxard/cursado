@@ -75,7 +75,7 @@ export class BranchIndex {
         if (typeof y === "number") y += typeof height === "number" ? height / 2 : 0;
       }
       if (typeof x !== "number" || typeof y !== "number") continue;
-      const area = areas.find(a => {
+      const candidates = areas.filter(a => {
         const contents = objects.get(a.id)?.get("branchAreaContents");
         const folded = objects.get(a.id)?.get("branchCollapsed") === true;
         return a.id !== id && !(Array.isArray(excluded) && excluded.includes(a.id)) &&
@@ -84,6 +84,12 @@ export class BranchIndex {
             (typeof startX === "number" && typeof startY === "number" &&
               startX >= a.x && startX <= a.x + a.width && startY >= a.y && startY <= a.y + a.height));
       });
+      // A newly created, smaller area must not steal spatial contents from an
+      // existing branch, including a folded branch whose contents are hidden.
+      const area = candidates.find(a => {
+        const contents = objects.get(a.id)?.get("branchAreaContents");
+        return Array.isArray(contents) && contents.includes(id);
+      }) ?? candidates[0];
       if (area) { this.parents.set(id, area.id); this.spatial.add(id); }
     }
     for (const [root, members] of this.groupMembers) {

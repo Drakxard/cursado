@@ -240,6 +240,31 @@ describe("editable outline branches", () => {
 
 
 describe("saved branch areas", () => {
+  for (const collapsed of [false, true]) it(`preserves ${collapsed ? "folded" : "open"} spatial contents when a new node overlaps them`, () => {
+    const doc = new Y.Doc();
+    addText(doc, { ...row("existing"), branchArea: { x: 200, y: -60, width: 600, height: 400 },
+      branchAreaContents: ["ink", "note"], branchCollapsed: collapsed });
+    addObject(doc, { id: "ink", type: "stroke", points: [350, 120, 390, 140],
+      color: "#000", width: 2, opacity: 1, style: "solid", authorId: "test" });
+    addText(doc, { ...row("note"), x: 350, y: 120, branchEnabled: undefined });
+    addText(doc, { ...row("new"), branchArea: { x: 220, y: -10, width: 200, height: 150 } });
+    addText(doc, { ...row("free"), x: 410, y: 160, branchEnabled: undefined });
+    const saved = new Y.Doc();
+    Y.applyUpdate(saved, Y.encodeStateAsUpdate(doc));
+    const index = new BranchIndex(saved);
+    for (const id of ["ink", "note"]) {
+      expect(index.parents.get(id)).toBe("existing");
+      expect(index.hidden.has(id)).toBe(collapsed);
+      expect(index.descendants("new").has(id)).toBe(false);
+    }
+    expect(index.parents.get("free")).toBe("new");
+    objectsMap(saved).get("existing")!.set("branchCollapsed", false);
+    expect(new BranchIndex(saved).parents.get("ink")).toBe("existing");
+    expect(setBranchParent(saved, "note", "new")).toBe(true);
+    expect(new BranchIndex(saved).parents.get("note")).toBe("new");
+    doc.destroy(); saved.destroy();
+  });
+
   function areaFixture() {
     const doc = fixture(), root = objectsMap(doc).get("root")!;
     root.set("branchArea", { x: 200, y: -60, width: 400, height: 300 });
