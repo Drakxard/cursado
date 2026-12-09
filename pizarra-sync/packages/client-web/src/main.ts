@@ -1004,7 +1004,7 @@ window.addEventListener("keydown", (e) => {
   }
   if (isTyping(e.target)) return;
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.repeat && !document.querySelector(".vr-root")) {
-    e.preventDefault(); canvas.detachBranchSelection(); return;
+    e.preventDefault(); canvas.toggleBranchSelection(); return;
   }
   // VR mode owns the keyboard while its scene is up (vr/vr-mode.ts): its handler drives the VR
   // tools, A-Frame's wasd-controls handle movement, and only ⌘Z/⌘⇧Z/⌘Y should land here (undo on

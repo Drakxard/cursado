@@ -2070,13 +2070,26 @@ export class BoardCanvas {
     if (ids.length === 1) this.textLayer.createBranchChild(ids[0]!);
   }
 
-  detachBranchSelection(): void {
+  /** Ctrl+Enter creates roots, detaches children, or dissolves selected root trees. */
+  toggleBranchSelection(): void {
     const index = this.textLayer.branches.index;
     const selected = new Set(this.selectionIds().map(id => index.groupRoots.get(id) ?? id));
+    const dissolved = new Set<string>();
+    for (const id of selected) if (!index.parents.has(id) && index.enabled.has(id)) {
+      const tree = [id, ...index.descendants(id)];
+      if (tree.some(node => this.objects.get(node)?.get("locked") === true)) continue;
+      for (const node of tree) dissolved.add(node);
+    }
     this.opts.doc.transact(() => {
+      for (const id of dissolved) {
+        const map = this.objects.get(id);
+        if (!map) continue;
+        for (const key of [...map.keys()]) if (key.startsWith("branch") && key !== "branchDetachedFrom") map.delete(key);
+      }
       for (const id of selected) {
         const map = this.objects.get(id);
-        if (!map || map.get("type") === "stroke") continue;
+        if (dissolved.has(id) || !map || map.get("type") === "stroke" ||
+          (!index.parents.has(id) && index.enabled.has(id))) continue;
         if (setBranchParent(this.opts.doc, id)) map.set("branchEnabled", true);
       }
     });
@@ -2134,10 +2147,12 @@ export class BoardCanvas {
         }
       } else {
         const siblings = sortRows(parent ? index.children.get(parent) ?? [] :
-          [...index.enabled].filter((node) => !index.parents.has(node)));
+          [...new Set([...this.objects.keys()].map(node => groupRoots.get(node) ?? node))]
+            .filter(node => !index.parents.has(node) && branches.isVisible(node)));
         next = siblings[siblings.indexOf(id) + (key === "ArrowUp" ? -1 : 1)];
       }
-    } else {
+    }
+    if (!next) {
       const current = this.textLayer.branchBounds(id, true);
       if (!current) return;
       const horizontal = key === "ArrowLeft" || key === "ArrowRight";
@@ -2168,8 +2183,8 @@ export class BoardCanvas {
           }
         };
         if (parent || index.enabled.has(id)) {
-          if (key === "ArrowLeft") fold(next);
-          else if (key === "ArrowRight") {
+          if (key === "ArrowLeft" && next === parent) fold(next);
+          else if (key === "ArrowRight" && index.children.get(id)?.includes(next)) {
             if (this.objects.get(id)?.get("locked") !== true)
               this.objects.get(id)?.set("branchCollapsed", false);
           }

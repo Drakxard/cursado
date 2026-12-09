@@ -116,6 +116,79 @@ test("Ctrl+Enter creates an empty tree root with an indicator, while leaves stay
   } finally { await a.close(); }
 });
 
+test("Ctrl+Enter toggles multiple roots and dissolves their trees in one undo step", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-multiple-toggle"));
+  try {
+    await seed(a.page, [
+      { id: "root", x: 100, y: 160, branchEnabled: true, branchCollapsed: true, runs: [{ text: "Tree" }],
+        branchArea: { x: 200, y: -50, width: 700, height: 200 } },
+      { id: "child", x: 390, y: 160, branchParent: "root", branchEnabled: true, runs: [{ text: "Child" }] },
+      { id: "detail", x: 650, y: 160, branchParent: "child", runs: [{ text: "Detail" }] },
+      { id: "other", x: 100, y: 550, runs: [{ text: "Other" }] },
+    ]);
+    const selectBoth = async () => {
+      await select(a.page);
+      await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.selectText("other", true));
+    };
+    await selectBoth();
+    await a.page.keyboard.press("Control+Enter");
+    for (const id of ["root", "child", "detail"]) {
+      const object = await objJSON(a.page, id);
+      expect(object?.branchParent).toBeUndefined();
+      expect(object?.branchEnabled).toBeUndefined();
+      await expect(toggle(a.page, id)).toHaveCount(0);
+      await expect(a.page.locator(`.komu-text[data-id="${id}"]`)).toBeVisible();
+    }
+    await expect(toggle(a.page, "other")).toHaveText(">");
+    expect((await objJSON(a.page, "detail"))?.x).toBe(650);
+    await a.page.keyboard.press("Control+z");
+    expect((await objJSON(a.page, "child"))?.branchParent).toBe("root");
+    expect((await objJSON(a.page, "detail"))?.branchParent).toBe("child");
+    await expect(toggle(a.page)).toHaveText(">");
+    await expect(toggle(a.page, "other")).toHaveCount(0);
+    // Toggle two existing roots off, then both ordinary elements on together.
+    await select(a.page, "other");
+    await a.page.keyboard.press("Control+Enter");
+    await selectBoth();
+    await a.page.keyboard.press("Control+Enter");
+    await expect(toggle(a.page)).toHaveCount(0);
+    await expect(toggle(a.page, "other")).toHaveCount(0);
+    await a.page.keyboard.press("Control+Enter");
+    await expect(toggle(a.page)).toHaveText(">");
+    await expect(toggle(a.page, "other")).toHaveText(">");
+  } finally { await a.close(); }
+});
+
+test("vertical arrows traverse mixed ordinary elements and tree roots in both directions", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-mixed-navigation"));
+  try {
+    await seed(a.page, [
+      { id: "before", x: 100, y: 30, runs: [{ text: "Before" }] },
+      { id: "child", x: 390, y: 160, branchParent: "root", runs: [{ text: "Child" }] },
+      { id: "between", x: 100, y: 300, runs: [{ text: "Between" }] },
+      { id: "second", x: 100, y: 440, branchEnabled: true, runs: [{ text: "Second tree" }] },
+      { id: "after", x: 100, y: 580, runs: [{ text: "After" }] },
+    ]);
+    const selected = () => a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.selectedIds());
+    await select(a.page, "before");
+    for (const id of ["root", "between", "second", "after"]) {
+      await a.page.keyboard.press("ArrowDown");
+      expect(await selected()).toEqual([id]);
+    }
+    for (const id of ["second", "between", "root", "before"]) {
+      await a.page.keyboard.press("ArrowUp");
+      expect(await selected()).toEqual([id]);
+    }
+    await select(a.page);
+    await a.page.keyboard.press("ArrowRight");
+    expect(await selected()).toEqual(["child"]);
+    await a.page.keyboard.press("ArrowDown");
+    expect(await selected()).toEqual(["between"]);
+    expect((await objJSON(a.page, "root"))?.branchCollapsed).not.toBe(true);
+    expect((await objJSON(a.page, "between"))?.y).toBe(300);
+  } finally { await a.close(); }
+});
+
 for (const pasted of [false, true]) test(`new branch writing preserves paragraphs, blank lines and draft geometry on the first commit (pasted: ${pasted})`, async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-first-writing"));
   try {
