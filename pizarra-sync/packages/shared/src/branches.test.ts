@@ -34,6 +34,25 @@ function fixture() {
 }
 
 describe("editable outline branches", () => {
+  it("strokes cannot receive nodes explicitly or through a saved area", () => {
+    const doc = new Y.Doc();
+    addObject(doc, { id: "ink", type: "stroke", points: [0, 0, 100, 100], color: "#000",
+      width: 3, style: "solid", opacity: 1, authorId: "test", branchEnabled: true,
+      branchArea: { x: 0, y: 0, width: 500, height: 500 } });
+    // Include legacy coordinates to ensure an old saved area cannot capture nodes.
+    objectsMap(doc).get("ink")!.set("x", 0);
+    objectsMap(doc).get("ink")!.set("y", 0);
+    addText(doc, { ...row("note"), branchEnabled: undefined });
+    expect(setBranchParent(doc, "note", "ink")).toBe(false);
+    expect(new BranchIndex(doc).parents.has("note")).toBe(false);
+    objectsMap(doc).get("note")!.set("branchParent", "ink");
+    expect(new BranchIndex(doc).parents.has("note")).toBe(false);
+    // Ink can still belong to a text node's contents.
+    expect(setBranchParent(doc, "ink", "note")).toBe(true);
+    expect(new BranchIndex(doc).parents.get("ink")).toBe("note");
+    doc.destroy();
+  });
+
   it("mixed groups form one navigable tree node and carry their children", () => {
     const doc = fixture();
     objectsMap(doc).get('a')!.set('groupId', 'mixed');

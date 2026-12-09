@@ -40,7 +40,8 @@ export class BranchIndex {
         typeof parent === "string" &&
         parent !== id &&
         objects.has(parent) &&
-        objects.get(parent)?.get("type") !== "connector"
+        objects.get(parent)?.get("type") !== "connector" &&
+        objects.get(parent)?.get("type") !== "stroke"
       )
         this.parents.set(id, parent);
       if (mode === "block" || mode === "implication") this.modes.set(id, mode);
@@ -50,6 +51,7 @@ export class BranchIndex {
     // Areas are relative to their host. Membership is derived, including ink drawn later,
     // so there is no need to attach every individual stroke to a parent.
     const areas = [...objects].flatMap(([id, map]) => {
+      if (map.get("type") === "stroke" || map.get("type") === "connector") return [];
       const area = map.get("branchArea") as BranchNode["branchArea"];
       const x = map.get("x"), y = map.get("y");
       return area && typeof x === "number" && typeof y === "number" &&
@@ -192,6 +194,7 @@ export function setBranchParent(doc: Y.Doc, id: string, parent?: string): boolea
       target.get("locked") === true ||
       (index.groupMembers.get(parent) ?? []).some(member => objects.get(member)?.get("locked") === true) ||
       target.get("type") === "connector" ||
+      target.get("type") === "stroke" ||
       parent === id ||
       new BranchIndex(doc).descendants(id).has(parent)
     )

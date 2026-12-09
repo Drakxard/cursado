@@ -217,6 +217,47 @@ for (const enabled of [false, true]) test(`horizontal proximity associates a sho
   }
 });
 
+test("horizontal drop beside a closed sibling opens the destination and keeps the moved subtree", async ({ browser }) => {
+  for (const [scale, gap] of [[.6, 2], [1.17, 90], [1.4, 0]]) {
+    const a = await connectPeer(browser, uniqueRoom("branch-horizontal-closed"));
+    try {
+      await seed(a.page, [
+        { id: "target", x: 390, y: 300, runs: [{ text: "Teoria" }], branchParent: "root", branchCollapsed: true },
+        { id: "existing", x: 700, y: 300, runs: [{ text: "Existente" }], branchParent: "target" },
+        { id: "moving", x: 900, y: 550, width: 160, runs: [{ text: "Longitud del\nmensaje" }], branchParent: "root", branchCollapsed: true },
+        { id: "detail", x: 1200, y: 550, runs: [{ text: "Detalle oculto" }], branchParent: "moving" },
+      ]);
+      const before = await objJSON(a.page, "moving");
+      await a.page.evaluate(scale => {
+        const { stage, viewport, textLayer } = (window as any).__komuboard.canvas;
+        stage.scale({ x: scale, y: scale }); viewport.scheduleSync(true);
+        textLayer.selectText("moving");
+        const from = textLayer.branchBounds("moving"), to = textLayer.branchBounds("target");
+        textLayer.beginMove({ x: from.x, y: from.y });
+        textLayer.moveTo({ x: to.x + to.width + 240, y: to.y });
+      }, scale);
+      await expect(a.page.locator('.komu-text[data-id="target"]')).not.toHaveClass(/branch-association-candidate/);
+      await a.page.evaluate(gap => {
+        const { textLayer } = (window as any).__komuboard.canvas;
+        const to = textLayer.branchBounds("target");
+        textLayer.moveTo({ x: to.x + to.width + gap, y: to.y });
+      }, gap);
+      await expect(a.page.locator('.komu-text[data-id="target"]')).toHaveClass(/branch-association-candidate/);
+      expect((await objJSON(a.page, "target"))?.branchCollapsed).toBe(true);
+      await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.endMove());
+      expect((await objJSON(a.page, "moving"))?.branchParent).toBe("target");
+      expect((await objJSON(a.page, "target"))?.branchCollapsed).toBe(false);
+      expect((await objJSON(a.page, "moving"))?.branchCollapsed).toBe(true);
+      expect((await objJSON(a.page, "detail"))?.branchParent).toBe("moving");
+      await expect(a.page.locator('.komu-text[data-id="moving"]')).toBeVisible();
+      await expect(a.page.locator('.komu-text[data-id="detail"]')).toBeHidden();
+      await a.page.keyboard.press("Control+z");
+      expect((await objJSON(a.page, "target"))?.branchCollapsed).toBe(true);
+      expect(await objJSON(a.page, "moving")).toMatchObject({ x: before!.x, y: before!.y, branchParent: "root", branchCollapsed: true });
+    } finally { await a.close(); }
+  }
+});
+
 test("blank, locked and descendant nodes cannot capture an association", async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-invalid-drop"), { viewport: { width: 2400, height: 1400 } });
   try {

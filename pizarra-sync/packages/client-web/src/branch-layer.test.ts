@@ -20,7 +20,7 @@ function fixture() {
   // Geometry and document logic do not require rendering the DOM chrome.
   const layer = Object.assign(Object.create(BranchLayer.prototype), {
     host: { doc, bounds: (id: string) => bounds.get(id) ?? null },
-    index: new BranchIndex(doc), folded: new Set(), expanded: new Set(),
+    index: new BranchIndex(doc), folded: new Set(), expanded: new Set(), searchExpanded: new Set(),
     dragMoving: new Set(),
   }) as BranchLayer;
   const drop = (rect: BranchRect) => {
@@ -34,6 +34,30 @@ function fixture() {
 }
 
 describe("horizontal branch association", () => {
+  it("accepts touching and nearby closed titles and opens only on drop", () => {
+    for (const gap of [0, 2, 6, 90, 180]) {
+      const { doc, bounds, layer, drop } = fixture();
+      objectsMap(doc).get("entropy")!.set("branchCollapsed", true);
+      layer.sync();
+      const rect = { x: 400 + gap, y: 80, width: 315, height: 105 };
+      bounds.set("note", rect);
+      layer.dragOver({ x: rect.x, y: rect.y }, new Set(["note"]), rect);
+      expect(objectsMap(doc).get("entropy")!.get("branchCollapsed")).toBe(true);
+      expect(drop(rect)).toBe("entropy");
+      expect(objectsMap(doc).get("entropy")!.get("branchCollapsed")).toBe(false);
+      doc.destroy();
+    }
+  });
+
+  it("does not use the hidden area of a distant closed title", () => {
+    const { doc, drop } = fixture();
+    objectsMap(doc).get("entropy")!.set("branchCollapsed", true);
+    objectsMap(doc).get("entropy")!.set("branchArea", { x: 150, y: -60, width: 800, height: 500 });
+    expect(drop({ x: 620, y: 80, width: 315, height: 105 })).toBe("root");
+    expect(objectsMap(doc).get("entropy")!.get("branchCollapsed")).toBe(true);
+    doc.destroy();
+  });
+
   it("associates a multiline note with the nearby aligned title", () => {
     const { doc, drop } = fixture();
     expect(drop({ x: 530, y: 80, width: 315, height: 105 })).toBe("entropy");
@@ -65,9 +89,10 @@ describe("horizontal branch association", () => {
     }
   });
 
-  it("excludes folded, locked, moving and hidden rows", () => {
-    for (const state of ["folded", "locked", "moving", "hidden"]) {
+  it("excludes strokes, folded, locked, moving and hidden rows", () => {
+    for (const state of ["stroke", "folded", "locked", "moving", "hidden"]) {
       const { doc, bounds, layer } = fixture();
+      if (state === "stroke") objectsMap(doc).get("entropy")!.set("type", "stroke");
       if (state === "folded") layer.folded.add("entropy");
       if (state === "locked") objectsMap(doc).get("entropy")!.set("locked", true);
       if (state === "hidden") layer.index.hidden.add("entropy");

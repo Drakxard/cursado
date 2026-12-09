@@ -87,14 +87,16 @@ export class BranchLayer {
     // A nearby row to the left is a more precise destination than its parent's
     // large free area. Compare vertical spans to accommodate multiline notes.
     for (const id of [...objectsMap(this.host.doc).keys()].sort()) {
-      if (!this.acceptsChildren(id, moving) || this.index.collapsed.has(id) || this.folded.has(id)) continue;
+      // A closed row is still a visible horizontal destination. Its hidden area
+      // remains excluded below; only dropping beside the title opens the branch.
+      if (!this.acceptsChildren(id, moving) || this.folded.has(id)) continue;
       const row = this.host.bounds(id);
       if (!row) continue;
       const gap = rect.x - (row.x + row.width);
       const offset = Math.max(0, rect.y - (row.y + row.height), row.y - (rect.y + rect.height));
       // Plain leaf nodes can receive their first child. Compare vertical spans
       // so a short title can associate beside the middle of a multiline note.
-      if (gap < 4 || gap > 180 || offset > 24) continue;
+      if (gap < 0 || gap > 180 || offset > 0) continue;
       const blocked = [...objectsMap(this.host.doc).keys()].some(other => {
         if (moving.has(other) || !this.isVisible(other) || objectsMap(this.host.doc).get(other)?.get("type") === "connector") return false;
         const bounds = this.host.bounds(other);
@@ -121,7 +123,7 @@ export class BranchLayer {
   private acceptsChildren(id: string, exclude: Set<string>): boolean {
     const map = objectsMap(this.host.doc).get(id);
     if (!map || exclude.has(id) || !this.isVisible(id) || map.get("locked") === true ||
-      map.get("type") === "connector") return false;
+      map.get("type") === "connector" || map.get("type") === "stroke") return false;
     // An empty text editor must not become an invisible association target.
     if (map.get("type") === "text" && !map.get("shape") && !map.get("bg")) {
       const runs = map.get("runs") as { text?: string }[] | undefined;
@@ -249,6 +251,7 @@ export class BranchLayer {
       setBranchParent(this.host.doc, id, target);
     }
     if (target) {
+      if (this.index.collapsed.has(target)) objectsMap(this.host.doc).get(target)?.set("branchCollapsed", false);
       // Persist only the preview-expanded path leading to the chosen destination.
       let at: string | undefined = target;
       while (at) {
