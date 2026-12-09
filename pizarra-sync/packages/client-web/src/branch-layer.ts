@@ -143,7 +143,12 @@ export class BranchLayer {
     this.dragRect = rect;
     this.dragPoint = { ...point };
     this.dragMoving = new Set(moving);
-    const target = rect ? this.targetAt(rect, moving, this.dragPoint) : undefined;
+    // Rearranging existing contents keeps their owner until explicitly detached.
+    const bound = [...moving].some(id => {
+      const parent = this.index.parents.get(id);
+      return parent && !moving.has(parent);
+    });
+    const target = rect && !bound ? this.targetAt(rect, moving, this.dragPoint) : undefined;
     // Never retain a target after leaving its actual hit area.
     this.dropTarget = target;
   }

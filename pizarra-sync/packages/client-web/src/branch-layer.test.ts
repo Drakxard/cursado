@@ -58,6 +58,7 @@ describe("horizontal branch association", () => {
       [{ x: 620, y: 100, width: 315, height: 105 }, "root"],
     ] as const) {
       const { doc, layer, drop } = fixture();
+      objectsMap(doc).get("note")!.set("x", 1500);
       objectsMap(doc).get("note")!.delete("branchEnabled");
       expect(drop(rect)).toBe(parent);
       expect((layer as unknown as { dropTarget?: string }).dropTarget).toBe(parent);
@@ -108,10 +109,20 @@ describe("horizontal branch association", () => {
     doc.destroy();
   });
 
-  it("keeps a note between rows in the parent's free area", () => {
-    const { doc, drop } = fixture();
+  it("keeps a bound note in its existing branch even beside another title", () => {
+    const { doc, layer, drop } = fixture();
     objectsMap(doc).get("note")!.set("branchParent", "length");
-    expect(drop({ x: 465, y: 150, width: 315, height: 105 })).toBe("root");
+    expect(drop({ x: 530, y: 80, width: 315, height: 105 })).toBe("length");
+    expect((layer as unknown as { dropTarget?: string }).dropTarget).toBeUndefined();
+    doc.destroy();
+  });
+
+  it("keeps spatial contents in their current branch while rearranging", () => {
+    const { doc, layer, drop } = fixture();
+    objectsMap(doc).get("note")!.delete("branchEnabled");
+    expect(drop({ x: 530, y: 80, width: 315, height: 105 })).toBe("root");
+    expect((layer as unknown as { dropTarget?: string }).dropTarget).toBeUndefined();
+    expect(objectsMap(doc).get("note")!.get("branchParent")).toBeUndefined();
     doc.destroy();
   });
 
@@ -143,7 +154,7 @@ describe("horizontal branch association", () => {
       const moving = new Set(["note", ...(state === "moving" ? ["entropy"] : [])]);
       layer.dragOver({ x: 530, y: 80 }, moving, bounds.get("note"), "note");
       layer.associate("note");
-      expect(new BranchIndex(doc).parents.get("note")).toBe("root");
+      expect(new BranchIndex(doc).parents.get("note")).toBe(state === "moving" ? undefined : "root");
       doc.destroy();
     }
   });

@@ -450,7 +450,7 @@ for (const enabled of [false, true]) for (const movingEnabled of [false, true]) 
   }
 });
 
-test("horizontal drop beside a closed sibling opens the destination and keeps the moved subtree", async ({ browser }) => {
+test("bound subtrees keep their branch until Ctrl+Enter, then can attach to a nearby sibling", async ({ browser }) => {
   for (const [scale, gap] of [[.6, 2], [1.17, 90], [1.4, 0]]) {
     const a = await connectPeer(browser, uniqueRoom("branch-horizontal-closed"));
     try {
@@ -470,16 +470,17 @@ test("horizontal drop beside a closed sibling opens the destination and keeps th
         textLayer.moveTo({ x: to.x + to.width + 240, y: to.y });
       }, scale);
       await expect(a.page.locator('.komu-text[data-id="target"]')).not.toHaveClass(/branch-association-candidate/);
-      await a.page.evaluate(gap => {
+      const placement = await a.page.evaluate(gap => {
         const { textLayer } = (window as any).__komuboard.canvas;
         const to = textLayer.branchBounds("target");
         textLayer.moveTo({ x: to.x + to.width + gap, y: to.y });
+        return { x: to.x + to.width + gap, y: to.y };
       }, gap);
-      await expect(a.page.locator('.komu-text[data-id="target"]')).toHaveClass(/branch-association-candidate/);
+      await expect(a.page.locator(".branch-association-candidate")).toHaveCount(0);
       expect((await objJSON(a.page, "target"))?.branchCollapsed).toBe(true);
       await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.endMove());
-      expect((await objJSON(a.page, "moving"))?.branchParent).toBe("target");
-      expect((await objJSON(a.page, "target"))?.branchCollapsed).toBe(false);
+      expect(await objJSON(a.page, "moving")).toMatchObject({ ...placement, branchParent: "root" });
+      expect((await objJSON(a.page, "target"))?.branchCollapsed).toBe(true);
       expect((await objJSON(a.page, "moving"))?.branchCollapsed).toBe(true);
       expect((await objJSON(a.page, "detail"))?.branchParent).toBe("moving");
       await expect(a.page.locator('.komu-text[data-id="moving"]')).toBeVisible();
@@ -487,6 +488,20 @@ test("horizontal drop beside a closed sibling opens the destination and keeps th
       await a.page.keyboard.press("Control+z");
       expect((await objJSON(a.page, "target"))?.branchCollapsed).toBe(true);
       expect(await objJSON(a.page, "moving")).toMatchObject({ x: before!.x, y: before!.y, branchParent: "root", branchCollapsed: true });
+      await select(a.page, "moving");
+      await a.page.keyboard.press("Control+Enter");
+      expect((await objJSON(a.page, "moving"))?.branchParent).toBeUndefined();
+      await a.page.evaluate(placement => {
+        const { textLayer } = (window as any).__komuboard.canvas;
+        const from = textLayer.branchBounds("moving");
+        textLayer.beginMove({ x: from.x, y: from.y });
+        textLayer.moveTo(placement);
+      }, placement);
+      await expect(a.page.locator('.komu-text[data-id="target"]')).toHaveClass(/branch-association-candidate/);
+      await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.endMove());
+      expect(await objJSON(a.page, "moving")).toMatchObject({ ...placement, branchParent: "target" });
+      expect((await objJSON(a.page, "target"))?.branchCollapsed).toBe(false);
+      expect((await objJSON(a.page, "detail"))?.branchParent).toBe("moving");
     } finally { await a.close(); }
   }
 });
@@ -1552,7 +1567,7 @@ test("manual sibling placement keeps the exact drop and new rows ignore distant 
   } finally { await a.close(); }
 });
 
-test("tall image and wide exercise stay separated and the block follows their full height across zoom", async ({ browser }, testInfo) => {
+test("tall image and wide exercise keep manual overlaps and the block follows their full height across zoom", async ({ browser }, testInfo) => {
   const a = await connectPeer(browser, uniqueRoom("branch-tall-image"), { viewport: { width: 2200, height: 1800 } });
   try {
     await a.page.route("**/img/missing.png", route => route.fulfill({
@@ -1561,7 +1576,7 @@ test("tall image and wide exercise stay separated and the block follows their fu
     }));
     await a.page.waitForFunction(() => (window as any).__komuboard.provider.synced);
     await a.page.evaluate(() => document.fonts.ready.then(() => undefined));
-    // Imported geometry can already overlap; bypass local attachment layout for this fixture.
+    // Imported overlaps are intentional placements.
     await seed(a.page, [
       { id: "table", type: "image", x: 390, y: 100, width: 240, height: 800, src: "missing.png", branchParent: "root" },
       { id: "exercise", x: 390, y: 300, width: 850, height: 20,
@@ -1571,8 +1586,8 @@ test("tall image and wide exercise stay separated and the block follows their fu
     await toggle(a.page).click();
     await toggle(a.page).click();
     expect((await objJSON(a.page, "table"))?.y).toBe(100);
-    expect((await objJSON(a.page, "exercise"))?.y).toBe(916);
-    expect((await objJSON(a.page, "detail"))?.y).toBe(916);
+    expect((await objJSON(a.page, "exercise"))?.y).toBe(300);
+    expect((await objJSON(a.page, "detail"))?.y).toBe(300);
     const geometry = await Promise.all(["table", "exercise", "detail"].map(id => objJSON(a.page, id)));
     for (const scale of [1, .6, 1.4]) {
       await a.page.evaluate(scale => {
@@ -1586,7 +1601,7 @@ test("tall image and wide exercise stay separated and the block follows their fu
         .toBeCloseTo(800 * scale, 0);
       const table = (await a.page.locator('.komu-image[data-id="table"]').boundingBox())!;
       const exercise = (await a.page.locator('.komu-text[data-id="exercise"]').boundingBox())!;
-      expect(exercise.y - table.y - table.height).toBeCloseTo(16 * scale, 0);
+      expect(exercise.y - table.y).toBeCloseTo(200 * scale, 0);
       const edge = await a.page.locator('[data-branch-edge="root"]').evaluate(el => {
         const values = el.getAttribute("d")!.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
         const svg = (el as SVGPathElement).ownerSVGElement!.getBoundingClientRect();
@@ -1595,22 +1610,22 @@ test("tall image and wide exercise stay separated and the block follows their fu
       expect(edge.x).toBeCloseTo(table.x - 10 * scale, 0);
       expect(edge.top).toBeCloseTo(table.y, 0);
       // The unscaled contour uses integer DOM layout measurements; allow one world pixel.
-      expect(Math.abs(edge.bottom - exercise.y - exercise.height)).toBeLessThanOrEqual(scale + .5);
+      expect(Math.abs(edge.bottom - Math.max(table.y + table.height, exercise.y + exercise.height))).toBeLessThanOrEqual(scale + .5);
       expect(await Promise.all(["table", "exercise", "detail"].map(id => objJSON(a.page, id)))).toEqual(geometry);
     }
     await a.page.screenshot({ path: testInfo.outputPath("tall-image-block.png") });
-    // Growing a fixed image pushes the following subtree, and belongs to the same undo step.
+    // Growing an image leaves all surrounding content where the user placed it.
     await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("table").set("height", 1000));
-    expect((await objJSON(a.page, "exercise"))?.y).toBe(1116);
-    expect((await objJSON(a.page, "detail"))?.y).toBe(1116);
+    expect((await objJSON(a.page, "exercise"))?.y).toBe(300);
+    expect((await objJSON(a.page, "detail"))?.y).toBe(300);
     await a.page.keyboard.press("Control+z");
     expect(await Promise.all(["table", "exercise", "detail"].map(id => objJSON(a.page, id)))).toEqual(geometry);
     await a.page.keyboard.press("Control+Shift+z");
-    expect((await objJSON(a.page, "exercise"))?.y).toBe(1116);
+    expect((await objJSON(a.page, "exercise"))?.y).toBe(300);
   } finally { await a.close(); }
 });
 
-test("opening repairs legacy sibling overlaps once and remote rendering never repeats the repair", async ({ browser }) => {
+test("opening and remote rendering preserve existing overlaps without layout writes", async ({ browser }) => {
   const room = uniqueRoom("branch-opening-repair");
   const a = await connectPeer(browser, room, { viewport: { width: 2200, height: 1500 } });
   let b: Awaited<ReturnType<typeof connectPeer>> | undefined;
@@ -1633,9 +1648,9 @@ test("opening repairs legacy sibling overlaps once and remote rendering never re
       });
     });
     b = await connectPeer(browser, room, { viewport: { width: 2200, height: 1500 } });
-    await expect.poll(async () => (await objJSON(b!.page, "exercise"))?.y).toBe(916);
-    await expect.poll(async () => (await objJSON(a.page, "exercise"))?.y).toBe(916);
-    expect((await objJSON(a.page, "hidden"))?.y).toBe(916);
+    await expect.poll(async () => (await objJSON(b!.page, "exercise"))?.y).toBe(300);
+    await expect.poll(async () => (await objJSON(a.page, "exercise"))?.y).toBe(300);
+    expect((await objJSON(a.page, "hidden"))?.y).toBe(300);
     expect((await objJSON(a.page, "distant"))?.y).toBe(2500);
     expect((await objJSON(a.page, "unrelated"))?.y).toBe(100);
     expect(await a.page.evaluate(() => (window as any).openingLocalWrites)).toBe(0);
@@ -1645,7 +1660,7 @@ test("opening repairs legacy sibling overlaps once and remote rendering never re
       let writes = 0;
       const observer = (_events: any, tx: any) => { if (tx.local) writes++; };
       doc.getMap("objects").observeDeep(observer);
-      canvas.repairBranchOverlaps(); canvas.repairBranchOverlaps(); canvas.textLayer.render();
+      canvas.textLayer.render(); canvas.textLayer.render();
       doc.getMap("objects").unobserveDeep(observer);
       return writes;
     });
@@ -1659,7 +1674,45 @@ test("opening repairs legacy sibling overlaps once and remote rendering never re
   } finally { await b?.close(); await a.close(); }
 });
 
-test("locked sibling contours remain anchored when growing content needs clearance", async ({ browser }) => {
+test("leaf contents keep their placement during growth, drafts, folding and reload", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-free-contents"), {
+    viewport: { width: 1800, height: 1200 },
+  });
+  try {
+    await seed(a.page, [
+      { id: "branch", x: 390, y: 100, branchParent: "root", runs: [{ text: "Subrama" }] },
+      { id: "image", type: "image", x: 600, y: 100, width: 240, height: 400,
+        src: "missing.png", branchParent: "branch" },
+      { id: "note", x: 620, y: 150, branchParent: "branch", runs: [{ text: "Nota" }],
+        branchLayoutShifts: { branch: { dx: 0, dy: 50 } } },
+    ], "legacy-fixture");
+    const placement = async () => Promise.all(["branch", "image", "note"].map(async id => {
+      const object = (await objJSON(a.page, id))!;
+      return { id, x: object.x, y: object.y, parent: object.branchParent };
+    }));
+    const before = await placement();
+    await a.page.evaluate(() => {
+      const objects = (window as any).__komuboard.doc.getMap("objects");
+      objects.get("image").set("height", 800);
+      objects.get("note").set("runs", [{ text: "Una\nDos\nTres\nCuatro\nCinco" }]);
+    });
+    expect(await placement()).toEqual(before);
+    await select(a.page, "branch");
+    await a.page.keyboard.press("Tab");
+    await editor(a.page).fill("Texto de prueba\n".repeat(15));
+    expect(await placement()).toEqual(before);
+    await editor(a.page).press("Escape");
+    expect(await placement()).toEqual(before);
+    await toggle(a.page, "branch").click();
+    await toggle(a.page, "branch").click();
+    expect(await placement()).toEqual(before);
+    await a.page.reload();
+    await a.page.waitForFunction(() => (window as any).__komuboard?.provider?.synced);
+    expect(await placement()).toEqual(before);
+  } finally { await a.close(); }
+});
+
+test("growing content keeps both locked and unlocked positions unchanged", async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-locked-contour"));
   try {
     await seed(a.page, [
@@ -1670,7 +1723,7 @@ test("locked sibling contours remain anchored when growing content needs clearan
     await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("growing")
       .set("runs", [{ text: "Una\nDos\nTres\nCuatro" }]));
     expect(await objJSON(a.page, "locked")).toEqual(anchor);
-    expect(Number((await objJSON(a.page, "growing"))!.y)).toBeGreaterThan(Number(anchor!.y));
+    expect((await objJSON(a.page, "growing"))!.y).toBe(100);
     await a.page.keyboard.press("Control+z");
     expect((await objJSON(a.page, "growing"))?.y).toBe(100);
     expect(await objJSON(a.page, "locked")).toEqual(anchor);
@@ -1678,7 +1731,7 @@ test("locked sibling contours remain anchored when growing content needs clearan
 });
 
 
-test("a growing parent clears its own child without shifting unrelated rows", async ({ browser }) => {
+test("a growing parent leaves its children and unrelated rows in place", async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-parent-growth"));
   try {
     await seed(a.page, [
@@ -1691,7 +1744,7 @@ test("a growing parent clears its own child without shifting unrelated rows", as
     await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("parent")
       .set("runs", [{ text: "El nombre de este tema ahora ocupa el espacio donde estaba ubicado su hijo" }]));
     const child = await objJSON(a.page, "child"), grandchild = await objJSON(a.page, "grandchild");
-    expect(Number(child!.x)).toBeGreaterThan(650);
+    expect(Number(child!.x)).toBe(650);
     expect(Number(grandchild!.x) - 900).toBeCloseTo(Number(child!.x) - 650, 8);
     expect(child!.y).toBe(100);
     const rootAfter = (await objJSON(a.page, "root"))!;

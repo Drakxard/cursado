@@ -698,13 +698,20 @@ export class TextLayer {
       return id;
     };
     const roots = new Set([...triggers].map(rootOf));
+    const savedShifts = new Map([...this.objects.keys()].map(id => [id, this.readObj(id)?.branchLayoutShifts] as const));
     this.opts.doc.transact(() => {
       for (const [id, map] of this.objects) {
-        const shifts = this.readObj(id)?.branchLayoutShifts;
+        const shifts = savedShifts.get(id);
         if (!shifts) continue;
         const remaining = { ...shifts };
         let dx = 0, dy = 0, changed = false;
         for (const source of Object.keys(remaining)) if (roots.has(rootOf(source))) {
+          // Legacy spacing may belong to a single leaf. Only restore whole
+          // subbranch shifts, keeping the relative positions of their contents.
+          let branch: string | undefined = id;
+          while (branch && !index.children.get(branch)?.length) branch = index.parents.get(branch);
+          const shift = branch ? savedShifts.get(branch)?.[source] : undefined;
+          if (!shift || shift.dx !== remaining[source]!.dx || shift.dy !== remaining[source]!.dy) continue;
           dx -= remaining[source]!.dx; dy -= remaining[source]!.dy;
           delete remaining[source]; changed = true;
         }
@@ -759,10 +766,6 @@ export class TextLayer {
         moves.set(node, { dx: old.dx + dx, dy: old.dy + dy });
       }
     };
-    for (const id of attached) {
-      const parent = index.parents.get(id), r = rect(id), p = parent ? rect(parent) : null;
-      if (r && p && this.branches.isVisible(id)) shift(id, Math.max(0, p.x + p.width + 64 - r.x), 0);
-    }
     const contour = (id: string) => {
       const nodes = visible(id);
       const boxes = nodes.flatMap(node => { const r = rect(node); return r ? [r] : []; });
@@ -786,16 +789,10 @@ export class TextLayer {
     };
     const place = (parent: string): void => {
       if (!this.branches.isVisible(parent) || index.collapsed.has(parent)) return;
-      const rows = [...(index.children.get(parent) ?? [])].filter(id => this.branches.isVisible(id) && !index.spatial.has(id));
-      const p = changed.has(parent) ? rect(parent) : null;
-      if (p) for (const child of rows) {
-        const r = rect(child);
-        // Growing labels can intersect their own children as well as neighboring subtrees.
-        if (r && movable(child) && r.x < p.x + p.width + gap && r.x + r.width > p.x &&
-            r.y < p.y + p.height + gap && r.y + r.height > p.y - gap) {
-          shift(child, p.x + p.width + gap - r.x, 0); affected.add(child);
-        }
-      }
+      // Only subbranches participate in automatic spacing. Individual contents
+      // keep their placement, including overlaps and proximity to their label.
+      const rows = [...(index.children.get(parent) ?? [])].filter(id =>
+        this.branches.isVisible(id) && !index.spatial.has(id) && (index.children.get(id)?.length ?? 0) > 0);
       for (const child of rows) if (affected.has(child)) place(child);
       // A locked branch anchors its whole subtree. Move the changed branch around it instead.
       const locked = rows.filter(id => !movable(id)).flatMap(contour);
