@@ -362,6 +362,38 @@ for (const state of ["open", "collapsed", "leaf"] as const) {
 }
 
 
+for (const scale of [.6, 1.4]) test(`cursor aims a tall image at any of three nearby trees (scale: ${scale})`, async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-cursor-target"), {
+    viewport: { width: 2200, height: 1400 },
+  });
+  try {
+    await seed(a.page, [
+      { id: "first", x: 300, y: 200, width: 160, runs: [{ text: "Unidad 7" }], branchEnabled: true },
+      { id: "second", x: 330, y: 350, width: 160, runs: [{ text: "Unidad 8" }], branchEnabled: true },
+      { id: "third", x: 350, y: 500, width: 160, runs: [{ text: "Unidad 9" }], branchEnabled: true },
+      { id: "image", type: "image", x: 1200, y: 80, width: 600, height: 1200, src: "missing.png" },
+    ]);
+    for (const target of ["third", "second", "first"]) {
+      await select(a.page, "image");
+      await a.page.evaluate(({ target, scale }) => {
+        const { stage, viewport, textLayer } = (window as any).__komuboard.canvas;
+        stage.scale({ x: scale, y: scale });
+        viewport.scheduleSync(true);
+        const from = textLayer.branchBounds("image", true), to = textLayer.branchBounds(target, true);
+        textLayer.beginMove({ x: from.x + 50, y: from.y + 500 });
+        textLayer.moveTo({ x: 580, y: to.y + to.height / 2 });
+      }, { target, scale });
+      await expect(a.page.locator(".branch-association-candidate")).toHaveCount(1);
+      await expect(a.page.locator(`.komu-text[data-id="${target}"]`)).toHaveClass(/branch-association-candidate/);
+      await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.endMove());
+      expect((await objJSON(a.page, "image"))?.branchParent).toBe(target);
+      await a.page.keyboard.press("Control+z");
+      expect((await objJSON(a.page, "image"))?.branchParent).toBeUndefined();
+      expect((await objJSON(a.page, "image"))?.x).toBe(1200);
+    }
+  } finally { await a.close(); }
+});
+
 for (const movingTree of [false, true]) test(`a tall image attaches beside an existing tree leaf (moving tree: ${movingTree})`, async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-image-association"), {
     viewport: { width: 2200, height: 1400 },

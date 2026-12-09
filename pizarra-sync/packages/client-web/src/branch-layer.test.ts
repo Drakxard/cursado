@@ -35,6 +35,23 @@ function fixture() {
 }
 
 describe("horizontal branch association", () => {
+  it("uses the cursor to choose each of three rows covered by the same tall object", () => {
+    for (const [parent, y] of [["entropy", 115], ["length", 332], ["root", 520]] as const) {
+      const { doc, bounds, layer } = fixture();
+      bounds.set("root", { x: 280, y: 500, width: 100, height: 40 });
+      const rect = { x: 500, y: 0, width: 600, height: 900 };
+      bounds.set("note", rect);
+      const moving = new Set(["note"]);
+      for (const cursorY of [115, 332, 520, y]) {
+        layer.dragOver({ x: 550, y: cursorY }, moving, rect, "note");
+      }
+      expect((layer as unknown as { dropTarget?: string }).dropTarget).toBe(parent);
+      layer.associate("note");
+      expect(objectsMap(doc).get("note")!.get("branchParent")).toBe(parent);
+      doc.destroy();
+    }
+  });
+
   it("attaches ordinary content beside a tree or inside its open area", () => {
     for (const [rect, parent] of [
       [{ x: 530, y: 80, width: 315, height: 105 }, "entropy"],
