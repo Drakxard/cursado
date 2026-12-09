@@ -2074,7 +2074,11 @@ export class BoardCanvas {
     const index = this.textLayer.branches.index;
     const selected = new Set(this.selectionIds().map(id => index.groupRoots.get(id) ?? id));
     this.opts.doc.transact(() => {
-      for (const id of selected) if (index.parents.has(id)) setBranchParent(this.opts.doc, id);
+      for (const id of selected) {
+        const map = this.objects.get(id);
+        if (!map || map.get("type") === "stroke") continue;
+        if (setBranchParent(this.opts.doc, id)) map.set("branchEnabled", true);
+      }
     });
   }
 

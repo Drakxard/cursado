@@ -336,7 +336,9 @@ export class BranchLayer {
             y: (Math.min(p.y, ...rows.map((r) => r.y)) - 44) * scale + cy,
           };
       }
-      if (!this.index.children.get(id)?.length || !this.acceptsChildren(id, new Set())) continue;
+      // A root keeps its tree indicator even before its first child is created.
+      if ((!this.index.children.get(id)?.length && this.index.parents.has(id)) ||
+        !this.acceptsChildren(id, new Set())) continue;
       let button = this.buttons.get(id);
       if (!button) {
         button = document.createElement("button");

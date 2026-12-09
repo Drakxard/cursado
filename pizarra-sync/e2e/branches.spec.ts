@@ -87,6 +87,35 @@ async function pasteRows(page: Page, text: string) {
   }, text);
 }
 
+test("Ctrl+Enter creates an empty tree root with an indicator, while leaves stay unmarked", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-empty-root"));
+  try {
+    await seed(a.page);
+    await select(a.page);
+    await expect(toggle(a.page)).toHaveCount(0);
+    await a.page.keyboard.press("Control+Enter");
+    expect((await objJSON(a.page, "root"))?.branchEnabled).toBe(true);
+    expect(await children(a.page)).toHaveLength(0);
+    await expect(toggle(a.page)).toHaveText(">");
+    await a.page.keyboard.press("Control+z");
+    await expect(toggle(a.page)).toHaveCount(0);
+    await a.page.keyboard.press("Control+Shift+z");
+    await expect(toggle(a.page)).toHaveText(">");
+    await toggle(a.page).click();
+    await expect(editor(a.page)).toBeFocused();
+    await editor(a.page).fill("Primera hoja");
+    await editor(a.page).press("Control+Enter");
+    const [leaf] = await children(a.page);
+    await expect(toggle(a.page)).toHaveText("<");
+    await expect(toggle(a.page, leaf.id)).toHaveCount(0);
+    await select(a.page, leaf.id);
+    await a.page.keyboard.press("Control+Enter");
+    await expect(toggle(a.page, leaf.id)).toHaveText(">");
+    await expect(toggle(a.page)).toHaveText(">");
+    expect((await objJSON(a.page, leaf.id))?.branchParent).toBeUndefined();
+  } finally { await a.close(); }
+});
+
 for (const pasted of [false, true]) test(`new branch writing preserves paragraphs, blank lines and draft geometry on the first commit (pasted: ${pasted})`, async ({ browser }) => {
   const a = await connectPeer(browser, uniqueRoom("branch-first-writing"));
   try {
@@ -574,7 +603,7 @@ test("images 1–4: immediate editor, independent rich rows, edge selector and r
   await select(a.page);
   await a.page.keyboard.press("Tab");
   await expect(editor(a.page)).toBeFocused();
-  await expect(toggle(a.page)).toHaveCount(0);
+  await expect(toggle(a.page)).toHaveText("<");
   await expect(a.page.locator('[data-branch-edge="root"]')).toBeVisible();
   await a.page.screenshot({ path: testInfo.outputPath("initial-editor.png") });
   await pasteRows(a.page,
@@ -653,7 +682,7 @@ test("paste ignores source layout and periods create independent branch rows", a
     for (let i = 1; i < rows.length; i++) expect(rows[i].y).toBeGreaterThan(rows[i - 1].y);
     await a.page.keyboard.press("Control+z");
     expect(await children(a.page)).toHaveLength(0);
-    await expect(toggle(a.page)).toHaveCount(0);
+    await expect(toggle(a.page)).toHaveText(">");
     await select(a.page);
     await a.page.keyboard.press("Tab");
     await a.page.evaluate(() => navigator.clipboard.writeText("Aislamiento. Eliminación. Valor 3.14."));
@@ -703,7 +732,7 @@ test("copied line wraps join sentences; only periods, numbering and bullets crea
       }
       await a.page.keyboard.press("Control+z");
       expect(await children(a.page)).toHaveLength(0);
-      await expect(toggle(a.page)).toHaveCount(0);
+      await expect(toggle(a.page)).toHaveText(">");
       await select(a.page);
       await a.page.keyboard.press("Tab");
     }
@@ -1014,7 +1043,7 @@ test("HTML lists keep numbering, marks and links; empty draft and undo never lea
   await a.page.keyboard.press("Tab");
   await editor(a.page).press("Escape");
   expect(await children(a.page)).toHaveLength(0);
-  await expect(toggle(a.page)).toHaveCount(0);
+  await expect(toggle(a.page)).toHaveText(">");
   await select(a.page);
   await a.page.keyboard.press("Tab");
   await a.page.evaluate(async () => {
