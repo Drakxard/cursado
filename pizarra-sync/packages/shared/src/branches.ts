@@ -57,10 +57,55 @@ export class BranchIndex {
       return area && typeof x === "number" && typeof y === "number" &&
         [area.x, area.y, area.width, area.height].every(Number.isFinite) && area.width > 0 && area.height > 0
         ? [{ id, x: x + area.x, y: y + area.y, width: area.width, height: area.height }] : [];
+    }).map(area => {
+      // Old documents may contain a rectangle that grew indefinitely. Limit
+      // acquisition to the current recorded contents before examining free items.
+      const contents = objects.get(area.id)?.get("branchAreaContents");
+      if (!Array.isArray(contents) || !contents.length || this.collapsed.has(area.id)) return area;
+      const members = new Set([...contents, ...[...this.parents].filter(([, parent]) => parent === area.id).map(([id]) => id)]);
+      const rows = [...members].flatMap(id => {
+        const map = objects.get(id);
+        if (!map || (this.parents.has(id) && this.parents.get(id) !== area.id)) return [];
+        const excluded = map.get("branchDetachedFrom");
+        if (Array.isArray(excluded) && excluded.includes(area.id)) return [];
+        const points = map.get("points");
+        if (Array.isArray(points) && points.length >= 2 && points.every(Number.isFinite)) {
+          const xs = points.filter((_, i) => i % 2 === 0), ys = points.filter((_, i) => i % 2 === 1);
+          return [{ x: Math.min(...xs), y: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) }];
+        }
+        const x = map.get("x"), y = map.get("y"), width = map.get("width"), height = map.get("height");
+        // Text is measured by the client; keep its saved rectangle until then.
+        if (typeof x !== "number" || typeof y !== "number" || typeof width !== "number" || typeof height !== "number" ||
+          ![x, y, width, height].every(Number.isFinite)) return [null];
+        return [{ x, y, right: x + width, bottom: y + height }];
+      });
+      if (!rows.length || rows.some(row => row === null)) return area;
+      const rects = rows.filter(row => row !== null);
+      const x = Math.min(...rects.map(row => row.x)) - 48, y = Math.min(...rects.map(row => row.y)) - 48;
+      return { id: area.id, x, y, width: Math.max(...rects.map(row => row.right)) + 48 - x,
+        height: Math.max(...rects.map(row => row.bottom)) + 48 - y };
     }).sort((a, b) => a.width * a.height - b.width * b.height || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    // Saved contents establish ownership before testing geometry. Moving or
+    // resizing a member must not hand it to another overlapping branch area.
+    const owners = new Map<string, typeof areas>();
+    for (const area of areas) {
+      const contents = objects.get(area.id)?.get("branchAreaContents");
+      if (!Array.isArray(contents)) continue;
+      for (const id of contents) if (typeof id === "string" && id !== area.id) {
+        const saved = owners.get(id) ?? [];
+        saved.push(area); owners.set(id, saved);
+      }
+    }
+    const independentTrees = new Set([...areas.map(area => area.id), ...this.parents.values()]);
     for (const [id, map] of objects) {
-      if (this.parents.has(id) || this.enabled.has(id) || map.get("type") === "connector") continue;
+      if (this.parents.has(id) || map.get("type") === "connector") continue;
       const points = map.get("points"), excluded = map.get("branchDetachedFrom");
+      const allowed = (owner: string) => !(Array.isArray(excluded) && excluded.includes(owner));
+      const owner = owners.get(id)?.find(area => allowed(area.id));
+      if (owner) { this.parents.set(id, owner.id); this.spatial.add(id); continue; }
+      // A free leaf can be area content even if it previously showed a tree
+      // arrow. Trees with their own contents or area remain independent.
+      if (independentTrees.has(id)) continue;
       let x = map.get("x"), y = map.get("y");
       let startX = x, startY = y;
       if (Array.isArray(points) && points.length >= 2 && points.every(Number.isFinite)) {
@@ -80,18 +125,13 @@ export class BranchIndex {
       const candidates = areas.filter(a => {
         const contents = objects.get(a.id)?.get("branchAreaContents");
         const folded = objects.get(a.id)?.get("branchCollapsed") === true;
-        return a.id !== id && !(Array.isArray(excluded) && excluded.includes(a.id)) &&
+        return a.id !== id && allowed(a.id) &&
           (!folded || (Array.isArray(contents) && contents.includes(id))) &&
           ((x >= a.x && x <= a.x + a.width && y >= a.y && y <= a.y + a.height) ||
             (typeof startX === "number" && typeof startY === "number" &&
               startX >= a.x && startX <= a.x + a.width && startY >= a.y && startY <= a.y + a.height));
       });
-      // A newly created, smaller area must not steal spatial contents from an
-      // existing branch, including a folded branch whose contents are hidden.
-      const area = candidates.find(a => {
-        const contents = objects.get(a.id)?.get("branchAreaContents");
-        return Array.isArray(contents) && contents.includes(id);
-      }) ?? candidates[0];
+      const area = candidates[0];
       if (area) { this.parents.set(id, area.id); this.spatial.add(id); }
     }
     for (const [root, members] of this.groupMembers) {
@@ -217,10 +257,13 @@ export function setBranchParent(doc: Y.Doc, id: string, parent?: string): boolea
       const ancestors: string[] = [];
       let at = oldParent;
       while (at) { ancestors.push(at); at = index.parents.get(at); }
-      if (oldParent) for (const member of members) {
+      const areas = [...objects].filter(([, map]) => map.get("branchArea") &&
+        map.get("type") !== "stroke" && map.get("type") !== "connector").map(([id]) => id);
+      for (const member of members) {
         const map = objects.get(member)!;
         const excluded = map.get("branchDetachedFrom");
-        map.set("branchDetachedFrom", [...new Set([...(Array.isArray(excluded) ? excluded : []), ...ancestors])]);
+        const next = [...new Set([...(Array.isArray(excluded) ? excluded : []), ...ancestors, ...areas])];
+        if (next.length) map.set("branchDetachedFrom", next);
       }
       node.delete("branchParent");
     }

@@ -259,6 +259,74 @@ describe("editable outline branches", () => {
 
 
 describe("saved branch areas", () => {
+  it("ignores distant free objects in an oversized historical area and protects folded contents", () => {
+    const doc = new Y.Doc();
+    addText(doc, { ...row("root"), branchArea: { x: 100, y: -60, width: 3000, height: 2000 },
+      branchAreaContents: ["image"] });
+    addObject(doc, { id: "image", type: "image", x: 350, y: 120, width: 120, height: 200,
+      src: "image.png", authorId: "test" });
+    addText(doc, { ...row("near"), x: 480, y: 150, width: 20, height: 20, branchEnabled: undefined });
+    addText(doc, { ...row("far"), x: 1800, y: 700, branchEnabled: undefined });
+    addText(doc, { ...row("compact"), x: 400, y: 150, branchCollapsed: true,
+      branchArea: { x: 0, y: 0, width: 200, height: 200 }, branchAreaContents: ["hidden-image"] });
+    addObject(doc, { id: "hidden-image", type: "image", x: 400, y: 150, width: 80, height: 100,
+      src: "image.png", authorId: "test" });
+    const index = new BranchIndex(doc);
+    expect(index.parents.get("near")).toBe("root");
+    expect(index.parents.has("far")).toBe(false);
+    expect(index.parents.get("hidden-image")).toBe("compact");
+    expect(index.hidden.has("hidden-image")).toBe(true);
+    doc.destroy();
+  });
+
+  it("captures free images in an existing area and keeps independent trees separate", () => {
+    const { doc, root } = areaFixture();
+    addObject(doc, { id: "image", type: "image", x: 350, y: 120, width: 120, height: 200,
+      src: "image.png", authorId: "test", branchEnabled: true });
+    addText(doc, { ...row("independent"), x: 400, y: 160 });
+    addText(doc, { ...row("independent-child", "independent"), x: 450, y: 180 });
+    let index = new BranchIndex(doc);
+    expect(index.parents.get("image")).toBe("root");
+    expect(index.parents.has("independent")).toBe(false);
+    expect(index.parents.get("independent-child")).toBe("independent");
+    root.set("branchAreaContents", [...index.children.get("root") ?? []]);
+    root.set("branchCollapsed", true);
+    index = new BranchIndex(doc);
+    expect(index.hidden.has("image")).toBe(true);
+    expect(index.hidden.has("independent")).toBe(false);
+    doc.destroy();
+  });
+
+  it("saved ownership survives geometry changes, overlapping areas, folding and reload", () => {
+    const { doc, root } = areaFixture();
+    addText(doc, { ...row("owned"), x: 1600, y: 1000, branchEnabled: undefined });
+    root.set("branchAreaContents", ["owned", "ink"]);
+    addText(doc, { ...row("other"), x: 1400, y: 900,
+      branchArea: { x: 0, y: 0, width: 500, height: 400 } });
+    for (const collapsed of [false, true]) {
+      root.set("branchCollapsed", collapsed);
+      const saved = new Y.Doc(); Y.applyUpdate(saved, Y.encodeStateAsUpdate(doc));
+      const index = new BranchIndex(saved);
+      expect(index.parents.get("owned")).toBe("root");
+      expect(index.hidden.has("owned")).toBe(collapsed);
+      expect(index.descendants("other").has("owned")).toBe(false);
+      saved.destroy();
+    }
+    doc.destroy();
+  });
+
+  it("explicit detach keeps content free from all overlapping areas until reassigned", () => {
+    const { doc, root } = areaFixture();
+    root.set("branchAreaContents", ["ink"]);
+    addText(doc, { ...row("other"), branchArea: { x: 100, y: -60, width: 800, height: 600 } });
+    expect(new BranchIndex(doc).parents.get("ink")).toBe("root");
+    expect(setBranchParent(doc, "ink")).toBe(true);
+    expect(new BranchIndex(doc).parents.has("ink")).toBe(false);
+    expect(setBranchParent(doc, "ink", "other")).toBe(true);
+    expect(new BranchIndex(doc).parents.get("ink")).toBe("other");
+    doc.destroy();
+  });
+
   for (const collapsed of [false, true]) it(`preserves ${collapsed ? "folded" : "open"} spatial contents when a new node overlaps them`, () => {
     const doc = new Y.Doc();
     addText(doc, { ...row("existing"), branchArea: { x: 200, y: -60, width: 600, height: 400 },

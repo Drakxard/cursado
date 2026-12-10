@@ -14,7 +14,7 @@ function fixture() {
   for (const [id, rect] of bounds) addText(doc, {
     id, type: "text", ...rect, runs: [{ text: id }], fontSize: 24,
     fontFamily: "Arial", align: "left", authorId: "test",
-    ...(id === "note" ? { branchEnabled: true } : {}),
+    ...(id === "note" ? { branchEnabled: true, branchDetachedFrom: ["root"] } : {}),
     ...(id === "entropy" || id === "length" ? { branchParent: "root" } : {}),
     ...(id === "root" ? { branchArea: { x: 200, y: -60, width: 800, height: 500 } } : {}),
   });
@@ -35,6 +35,19 @@ function fixture() {
 }
 
 describe("horizontal branch association", () => {
+  it("keeps the invisible area rectangular and shrinks it to the current contents plus padding", () => {
+    const { doc, bounds, layer } = fixture();
+    expect(layer.area("root")).toEqual({ x: 232, y: 52, width: 256, height: 361 });
+    bounds.set("length", { x: 300, y: 150, width: 80, height: 30 });
+    expect(layer.area("root")).toEqual({ x: 232, y: 52, width: 216, height: 176 });
+    layer.saveAreas();
+    expect(objectsMap(doc).get("root")!.get("branchArea")).toEqual({ x: 232, y: -48, width: 216, height: 176 });
+    objectsMap(doc).get("root")!.set("branchCollapsed", true);
+    layer.sync();
+    expect(layer.area("root")).toEqual({ x: 232, y: 52, width: 216, height: 176 });
+    doc.destroy();
+  });
+
   it("prefers an open subbranch over its root when both are equally close to the cursor", () => {
     const { doc, bounds, layer } = fixture();
     const row = bounds.get("entropy")!;
@@ -161,6 +174,7 @@ describe("horizontal branch association", () => {
   it("keeps spatial contents in their current branch while rearranging", () => {
     const { doc, layer, drop } = fixture();
     objectsMap(doc).get("note")!.delete("branchEnabled");
+    objectsMap(doc).get("note")!.delete("branchDetachedFrom");
     expect(drop({ x: 530, y: 80, width: 315, height: 105 })).toBe("root");
     expect((layer as unknown as { dropTarget?: string }).dropTarget).toBeUndefined();
     expect(objectsMap(doc).get("note")!.get("branchParent")).toBeUndefined();

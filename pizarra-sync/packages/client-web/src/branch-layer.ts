@@ -50,28 +50,32 @@ export class BranchLayer {
   private dragPoint?: { x: number; y: number };
   private dragMoving = new Set<string>();
 
-  /** Saved space never shrinks when its contents are rearranged or folded. */
+  /** Invisible rectangle follows the current contents, with a fixed padding. */
   area(id: string): BranchRect | null {
     const host = this.host.bounds(id);
     if (!host) return null;
     const saved = objectsMap(this.host.doc).get(id)?.get("branchArea") as BranchRect | undefined;
     const rows = (this.index.children.get(id) ?? []).filter(child => !this.dragMoving.has(child))
       .flatMap(child => { const r = this.host.bounds(child); return r ? [r] : []; });
-    if (saved && [saved.x, saved.y, saved.width, saved.height].every(Number.isFinite) && saved.width > 0 && saved.height > 0)
-      rows.push({ ...saved, x: host.x + saved.x + 72, y: host.y + saved.y + 72,
-        width: Math.max(0, saved.width - 144), height: Math.max(0, saved.height - 144) });
+    if (this.index.collapsed.has(id) && saved) return { ...saved, x: host.x + saved.x, y: host.y + saved.y };
     if (this.draft?.parent === id) rows.push(this.draft.rect);
     if (!rows.length) return null;
-    const x = Math.min(...rows.map(r => r.x)) - 72, y = Math.min(...rows.map(r => r.y)) - 72;
-    return { x, y, width: Math.max(320, Math.max(...rows.map(r => r.x + r.width)) + 72 - x),
-      height: Math.max(180, Math.max(...rows.map(r => r.y + r.height)) + 72 - y) };
+    const padding = 48;
+    const x = Math.min(...rows.map(r => r.x)) - padding, y = Math.min(...rows.map(r => r.y)) - padding;
+    return { x, y, width: Math.max(...rows.map(r => r.x + r.width)) + padding - x,
+      height: Math.max(...rows.map(r => r.y + r.height)) + padding - y };
   }
 
   saveAreas(): void {
     this.sync();
     for (const id of this.index.enabled) {
       const map = objectsMap(this.host.doc).get(id), host = this.host.bounds(id), area = this.area(id);
-      if (!map || map.get("locked") === true || !host || !area || this.index.collapsed.has(id)) continue;
+      if (!map || map.get("locked") === true || !host || this.index.collapsed.has(id)) continue;
+      if (!area) {
+        if (map.has("branchArea")) map.delete("branchArea");
+        if (map.has("branchAreaContents")) map.delete("branchAreaContents");
+        continue;
+      }
       // Remember ownership before growing any areas. Open branches need the same
       // protection as folded branches when another node creates overlapping space.
       const contents = [...this.index.children.get(id) ?? []];
@@ -212,18 +216,16 @@ export class BranchLayer {
     this.layout();
   }
 
-  /** Grow saved space around moved contents instead of disconnecting at its border. */
+  /** Remember moved contents before geometry changes can affect membership. */
   retainContents(selected: Iterable<string>, moving: Set<string>): void {
     for (const id of selected) {
       const parent = this.index.parents.get(id);
       if (!parent || moving.has(parent)) continue;
-      const map = objectsMap(this.host.doc).get(parent), host = this.host.bounds(parent), r = this.host.bounds(id);
-      const area = this.area(parent);
-      if (!map || !host || !r || !area || map.get("locked") === true) continue;
-      const x = Math.min(area.x, r.x - 72), y = Math.min(area.y, r.y - 72);
-      map.set("branchArea", { x: x - host.x, y: y - host.y,
-        width: Math.max(area.x + area.width, r.x + r.width + 72) - x,
-        height: Math.max(area.y + area.height, r.y + r.height + 72) - y });
+      const map = objectsMap(this.host.doc).get(parent);
+      if (!map || map.get("locked") === true) continue;
+      const contents = map.get("branchAreaContents");
+      if (!Array.isArray(contents) || !contents.includes(id))
+        map.set("branchAreaContents", [...(Array.isArray(contents) ? contents : []), id]);
     }
   }
 

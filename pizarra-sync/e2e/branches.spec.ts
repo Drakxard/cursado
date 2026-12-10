@@ -437,6 +437,84 @@ for (const collapsed of [false, true]) test(`new overlapping nodes preserve exis
   } finally { await a.close(); }
 });
 
+test("invisible branch areas own freely arranged images through folding, overlap and reload", async ({ browser }) => {
+  const a = await connectPeer(browser, uniqueRoom("branch-area-ownership"), {
+    viewport: { width: 2200, height: 1800 },
+  });
+  try {
+    await seed(a.page, [
+      { id: "partial", x: 400, y: 160, branchParent: "root", runs: [{ text: "Parcial 1" }],
+        branchArea: { x: 150, y: -80, width: 900, height: 1000 } },
+      ...["first", "second", "third", "fourth"].map((id, i) => ({
+        id, type: "image", x: 600 + (i % 2) * 270, y: 100 + Math.floor(i / 2) * 350,
+        width: 240, height: 300, src: "missing.png", branchEnabled: true,
+        ...(i === 0 ? { branchParent: "partial" } : {}),
+      })),
+      { id: "independent", x: 600, y: 800, branchCollapsed: true, runs: [{ text: "Otro arbol" }] },
+      { id: "independent-child", x: 850, y: 800, branchParent: "independent", runs: [{ text: "Propio" }] },
+      { id: "overlap", x: 1600, y: 1000, branchEnabled: true, runs: [{ text: "Otra area" }],
+        branchArea: { x: 0, y: 0, width: 600, height: 600 } },
+    ]);
+    const owner = (id: string) => a.page.evaluate(id =>
+      (window as any).__komuboard.canvas.textLayer.branches.index.parents.get(id), id);
+    for (const id of ["first", "second", "third", "fourth"]) expect(await owner(id)).toBe("partial");
+    expect(await owner("independent")).toBeUndefined();
+    expect(await owner("independent-child")).toBe("independent");
+    await expect(a.page.locator(".branch-area")).toHaveCount(0);
+    expect((await objJSON(a.page, "partial"))?.branchArea).toEqual({ x: 152, y: -108, width: 606, height: 746 });
+    // A legacy oversized rectangle must not acquire a distant, unrelated image.
+    await a.page.evaluate(() => {
+      const doc = (window as any).__komuboard.doc, objects = doc.getMap("objects");
+      doc.transact(() => {
+        objects.get("partial").set("branchArea", { x: 0, y: 0, width: 3000, height: 2500 });
+        const far = objects.get("first").clone();
+        far.set("id", "far"); far.set("x", 1350); far.set("y", 900); far.delete("branchParent");
+        objects.set("far", far); doc.getArray("order").push(["far"]);
+      });
+    });
+    expect(await owner("far")).toBeUndefined();
+    // Ownership persists even if a member is resized or placed in another saved area.
+    await a.page.evaluate(() => {
+      const objects = (window as any).__komuboard.doc.getMap("objects");
+      objects.get("fourth").set("x", 1800);
+      objects.get("fourth").set("y", 1200);
+      objects.get("second").set("width", 300);
+    });
+    expect(await owner("fourth")).toBe("partial");
+    const positions = async () => Promise.all(["first", "second", "third", "fourth"].map(async id => {
+      const item = (await objJSON(a.page, id))!;
+      return { id, x: item.x, y: item.y, width: item.width, height: item.height };
+    }));
+    const before = await positions();
+    await select(a.page, "partial");
+    await toggle(a.page, "partial").click();
+    for (const id of ["first", "second", "third", "fourth"]) {
+      await expect(a.page.locator(`.komu-image[data-id="${id}"]`)).toBeHidden();
+    }
+    await expect(a.page.locator('.komu-text[data-id="independent"]')).toBeVisible();
+    expect((await objJSON(a.page, "partial"))?.branchAreaContents).toEqual(expect.arrayContaining(["first", "second", "third", "fourth"]));
+    await a.page.reload();
+    await a.page.waitForFunction(() => (window as any).__komuboard?.provider?.synced);
+    expect(await owner("fourth")).toBe("partial");
+    await expect(a.page.locator('.komu-image[data-id="fourth"]')).toBeHidden();
+    await toggle(a.page, "partial").click();
+    expect(await positions()).toEqual(before);
+    // Explicit detachment must not immediately capture the image in the overlapping area.
+    await select(a.page, "fourth");
+    await a.page.keyboard.press("Control+Enter");
+    expect(await owner("fourth")).toBeUndefined();
+    await a.page.evaluate(() => {
+      const { textLayer } = (window as any).__komuboard.canvas;
+      const from = textLayer.branchBounds("fourth", true), to = textLayer.branchBounds("overlap", true);
+      textLayer.beginMove({ x: from.x + 50, y: from.y + 50 });
+      textLayer.moveTo({ x: to.x + to.width + 40, y: to.y + to.height / 2 });
+    });
+    await expect(a.page.locator('.komu-text[data-id="overlap"]')).toHaveClass(/branch-association-candidate/);
+    await a.page.evaluate(() => (window as any).__komuboard.canvas.textLayer.endMove());
+    expect(await owner("fourth")).toBe("overlap");
+  } finally { await a.close(); }
+});
+
 for (const state of ["open", "collapsed", "leaf"] as const) {
   test(`cursor chooses nearby titles rather than saved branch areas (${state})`, async ({ browser }) => {
     for (const scale of [.6, 1.4]) {

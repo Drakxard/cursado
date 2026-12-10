@@ -2083,16 +2083,20 @@ export class BoardCanvas {
       for (const node of tree) dissolved.add(node);
     }
     this.opts.doc.transact(() => {
+      const areas = [...this.objects].filter(([, map]) => map.get("branchArea")).map(([id]) => id);
       for (const id of dissolved) {
         const map = this.objects.get(id);
         if (!map) continue;
+        const excluded = map.get("branchDetachedFrom");
+        const next = [...new Set([...(Array.isArray(excluded) ? excluded : []), ...areas])];
+        if (next.length) map.set("branchDetachedFrom", next);
         for (const key of [...map.keys()]) if (key.startsWith("branch") && key !== "branchDetachedFrom") map.delete(key);
       }
       for (const id of selected) {
         const map = this.objects.get(id);
-        if (dissolved.has(id) || !map || map.get("type") === "stroke" ||
+        if (dissolved.has(id) || !map || (map.get("type") === "stroke" && !index.parents.has(id)) ||
           (!index.parents.has(id) && index.enabled.has(id))) continue;
-        if (setBranchParent(this.opts.doc, id)) map.set("branchEnabled", true);
+        if (setBranchParent(this.opts.doc, id) && map.get("type") !== "stroke") map.set("branchEnabled", true);
       }
     });
   }
