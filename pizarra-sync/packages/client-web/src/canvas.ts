@@ -412,7 +412,7 @@ export class BoardCanvas {
     this.objects = objectsMap(opts.doc);
     // captureTimeout 0: each edit (one transaction) is its own undo step, so undo
     // pops one stroke/move/delete at a time instead of merging rapid edits.
-    this.undoManager = new Y.UndoManager([this.objects, orderArray(opts.doc)], {
+    this.undoManager = new Y.UndoManager([this.objects, orderArray(opts.doc), opts.doc.getMap('study-theory')], {
       captureTimeout: 0,
       trackedOrigins: new Set([null, BRANCH_LAYOUT_ORIGIN]),
       captureTransaction: (transaction) => {
@@ -470,6 +470,7 @@ export class BoardCanvas {
       awareness: opts.awareness,
       camera: () => ({ scale: this.stage.scaleX(), x: this.stage.x(), y: this.stage.y() }),
       canOpenLink: () => this.tool === 'select',
+      onCaretPan: deltaY => this.viewport.applyTransform(this.viewport.scale(), { x: this.stage.x(), y: this.stage.y() + deltaY }),
       onCameraSettled: () => {
         this.renderSelectionBoxes();
         this.renderRemoteSelections(true);
@@ -2105,6 +2106,23 @@ export class BoardCanvas {
     const index = this.textLayer.branches.index;
     return { selected: [...new Set(this.textLayer.studyContextIds().map(id => index.groupRoots.get(id) ?? id))], index };
   }
+
+  studySelectionIds(): string[] { return this.selectionIds(); }
+
+  focusStudyTheoryNode(id: string): void {
+    const index = this.textLayer.branches.index;
+    let parent = index.parents.get(id);
+    this.opts.doc.transact(() => {
+      const seen = new Set<string>();
+      while (parent && !seen.has(parent)) {
+        seen.add(parent); this.objects.get(parent)?.set('branchCollapsed', false); parent = index.parents.get(parent);
+      }
+    });
+    this.textLayer.branches.sync();
+    this.selectById(id);
+    const rect = this.textLayer.worldRectOf(id);
+    if (rect) this.restoreStudyReviewView({ center: { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, zoom: this.viewport.scale() });
+  }
   revealSearchResult(id?: string): void {
     this.textLayer.revealSearchResult(id);
     if (!id) return;
@@ -2671,6 +2689,7 @@ export class BoardCanvas {
     const count = this.selectedConnectors.size + this.textLayer.selectedCount();
     this.textLayer.setGroupSelected(count >= 2); // hide a shape's snap dots inside a multi-node group
     this.selectionListener?.(count);
+    if (this.opts.study) document.dispatchEvent(new CustomEvent('study-selection', { detail: { ids: this.selectionIds() } }));
   }
 
   /**

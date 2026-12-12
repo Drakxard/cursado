@@ -71,7 +71,7 @@ export function BoardLibraryClient({authSession}:{authSession:AuthSession}) {
           return
         }
         if(event.data?.type==='viewerToggleNodePosition' && nodeContext.current.canPin && typeof event.data.hash==='string' && event.data.hash.length<=512) {
-          send('board-library:pin-position', {...nodeContext.current,hash:event.data.hash})
+          send('board-library:pin-position', {...nodeContext.current,hash:event.data.hash,anchor:event.data.anchor})
           return
         }
         if(event.data?.type==='viewerReadingPosition' && !pendingReadingPosition.current && !restoringReadingPosition.current && typeof event.data.hash==='string' && event.data.hash.length<=512) {

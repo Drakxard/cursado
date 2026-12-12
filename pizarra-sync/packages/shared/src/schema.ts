@@ -31,7 +31,7 @@ export interface BranchNode {
   /** Freeze spatial membership while folded. */
   branchAreaContents?: string[];
   /** Source PDF and reading position belonging to this topic, independently of other nodes. */
-  branchPdfPosition?: { pdfId: string; hash: string };
+  branchPdfPosition?: { pdfId: string; hash: string; anchor?: { version: 1; page: number; x: number; y: number } };
   branchMode?: "block" | "implication";
   /** Horizontal clearance added by layout, separate from the user's placement. */
   branchAutoShift?: number;
@@ -945,7 +945,9 @@ export function readObject(m: Y.Map<unknown>): BoardObject | null {
   const position = m.get("branchPdfPosition") as BranchNode["branchPdfPosition"];
   if (position && typeof position.pdfId === "string" && position.pdfId.length <= 160 &&
     typeof position.hash === "string" && position.hash.length <= 512 && /^#?page=[1-9]\d*&zoom=/.test(position.hash))
-    obj.branchPdfPosition = { pdfId: position.pdfId, hash: position.hash };
+    obj.branchPdfPosition = { pdfId: position.pdfId, hash: position.hash,
+      ...(position.anchor?.version === 1 && Number.isSafeInteger(position.anchor.page) && position.anchor.page > 0 &&
+        [position.anchor.x, position.anchor.y].every(v => Number.isFinite(v) && v >= 0 && v <= 1) ? { anchor: { ...position.anchor } } : {}) };
   return obj;
 }
 

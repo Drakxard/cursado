@@ -8,6 +8,8 @@ import { BOARD_PDF_MIME, BOARD_LINK_MIME, BOARD_IMPORTANT_MIME, BOARD_SHORTCUT_M
 import './study.css'
 import { disposeStudy } from './study-render'
 import { studyPdfRuns } from './study-pdf-link'
+import { installTheoryBridge } from './study-theory-bridge'
+import { validPdfAnchor } from '../../../../lib/study-questions'
 // Keep insertion available in an open board after a deployment replaces hashed lazy chunks.
 // PDF.js itself remains lazy inside openPdf; diagrams do not need to fetch another module.
 import { importStudyFiles, renderPdfPage } from './study-imports'
@@ -83,6 +85,7 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
   let initialized = false, busy = false, report: MigrationReport | undefined, checkpointTimer: ReturnType<typeof setTimeout> | undefined
   cleanups.push(() => { if (checkpointTimer) clearTimeout(checkpointTimer) })
   const send = (type: string, data: Record<string, unknown> = {}) => { if (lifetime.signal.aborted) return; parent.postMessage({ type: `study-board:${type}`, session, boardId, ...data }, location.origin) }
+  cleanups.push(installTheoryBridge(doc, canvas, send, session, boardId))
   const notifyTheme = () => send('theme', { theme: document.documentElement.dataset.theme || 'light', nightImages: document.documentElement.dataset.nightImages || 'auto' })
   const themeObserver = new MutationObserver(notifyTheme)
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-night-images'] })
@@ -326,7 +329,7 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
       if (node && node.get('locked') !== true && (pdf?.get('study') as StudyAttachment | undefined)?.kind === 'pdf') {
         if (data.pinned === false) node.delete('branchPdfPosition')
         else if (typeof data.hash === 'string' && data.hash.length <= 512 && /^#?page=[1-9]\d*&zoom=/.test(data.hash))
-          node.set('branchPdfPosition', { pdfId: data.pdfId, hash: data.hash })
+          node.set('branchPdfPosition', { pdfId: data.pdfId, hash: data.hash, ...(validPdfAnchor(data.anchor) ? { anchor: data.anchor } : {}) })
         const position = node.get('branchPdfPosition') as { pdfId: string; hash: string } | undefined
         send('pdf-position-updated', { nodeId: data.nodeId, pdfId: data.pdfId, positionPinned: position?.pdfId === data.pdfId, readingPosition: position?.hash })
       }
@@ -415,13 +418,25 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
         positionPinned:position?.pdfId===id,readingPosition:position?.pdfId===id ? position.hash : undefined } : {}) })
   }
   onDocument('study-open-pdf', ((event: CustomEvent) => openPdf(event.detail.id)) as EventListener)
-  type CardPress = { id: string; pointer: number; x: number; y: number; held: boolean; diagram: boolean; timer?: ReturnType<typeof setTimeout> }
+  type CardPress = { id: string; pointer: number; x: number; y: number; held: boolean; diagram: boolean; name: boolean; timer?: ReturnType<typeof setTimeout> }
   let press: CardPress | undefined
   let lastTap: { id: string; at: number } | undefined
   let cardRenameTimer: ReturnType<typeof setTimeout> | undefined
   const cancelCardRename = () => { clearTimeout(cardRenameTimer); cardRenameTimer = undefined }
   cleanups.push(cancelCardRename)
   const card = (id: string) => [...document.querySelectorAll<HTMLElement>('[data-study][data-id]')].find(el => el.dataset.id === id)
+  const hitsName = (id: string, x: number, y: number) => {
+    const element = card(id)
+    if (!element) return false
+    const bounds = element.getBoundingClientRect()
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim()) continue
+      const range = document.createRange(); range.selectNodeContents(node)
+      for (const rect of range.getClientRects()) if (x >= Math.max(rect.left, bounds.left) && x <= Math.min(rect.right, bounds.right) && y >= Math.max(rect.top, bounds.top) && y <= Math.min(rect.bottom, bounds.bottom)) return true
+    }
+    return false
+  }
   const clearPress = () => {
     if (press?.timer) clearTimeout(press.timer)
     if (press) card(press.id)?.classList.remove('study-holding')
@@ -437,7 +452,7 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
     const study = map?.get('study') as StudyAttachment | undefined
     const diagram = map?.get('type') === 'image' && typeof map.get('plantumlSource') === 'string' && map.get('locked') !== true
     if (!id || (!diagram && (!study || !['pdf', 'board', 'file'].includes(study.kind)))) { lastTap = undefined; return }
-    const current = press = { id, pointer: event.pointerId, x: event.clientX, y: event.clientY, held: false, diagram } as CardPress
+    const current = press = { id, pointer: event.pointerId, x: event.clientX, y: event.clientY, held: false, diagram, name: hitsName(id, event.clientX, event.clientY) } as CardPress
     if (diagram || study?.kind === 'pdf') {
       card(id)?.classList.add('study-holding')
       current.timer = setTimeout(() => {
@@ -491,7 +506,7 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
         })().catch(error => send('error', { error: String(error) }))
       } else {
         lastTap = { id: current.id, at: Date.now() }
-        cardRenameTimer = setTimeout(() => { cardRenameTimer = undefined; lastTap = undefined; canvas.editStudyCard(current.id) }, 450)
+        if (study.kind !== 'pdf' || current.name) cardRenameTimer = setTimeout(() => { cardRenameTimer = undefined; lastTap = undefined; canvas.editStudyCard(current.id) }, 450)
       }
       return
     }

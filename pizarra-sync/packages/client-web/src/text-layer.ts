@@ -1,6 +1,7 @@
 import { BranchLayer, type BranchRect } from './branch-layer';
 import { paintStudy } from "./study-render";
 import { studyPdfRuns } from './study-pdf-link';
+import { readToolSettings, saveToolSettings } from './tool-settings';
 // src/text-layer.ts — the board's text objects as an HTML overlay (display boxes + the editor).
 //
 // Why HTML, not Konva: rich, selectable, caret-aware text is far simpler in the DOM than painted
@@ -117,6 +118,8 @@ export interface TextLayerOptions {
    *  picking what to draw next). */
   onCommitted?: (keepTool?: boolean, cancelTool?: boolean) => void;
   onTextInput?: () => void;
+  /** Keep newly typed text visible through the camera, never native DOM scrolling. */
+  onCaretPan?: (deltaY: number) => void;
   /** Fired each frame a shape's geometry changes visually (local drag/resize, peer glide) so the
    *  canvas can re-route connectors bound to it live (not just on the doc commit). */
   onShapesMoved?: () => void;
@@ -583,6 +586,8 @@ export class TextLayer {
       onFormat: () => {
         this.scheduleEditBroadcast(); // peers see the mark live
         this.reflectBar();
+        const { bold, italic, underline, strike, color, highlight } = this.barState();
+        this.rememberTextSettings({ bold, italic, underline, strike, color, highlight });
       },
       setShapeKind: (kind, custom) => this.applyShapeKind(kind, custom),
       setFill: (color) => this.applyFill(color),
@@ -2578,12 +2583,39 @@ export class TextLayer {
     this.openEditor(session);
   }
 
+  private textSettings(session: { shape?: ShapeKind; bg?: string; fontSize: number; fontFamily: string; align: TextAlign }) {
+    const settings = readToolSettings(session.shape ? 'text-shape' : session.bg != null ? 'text-sticky' : 'text', {
+      fontSize: session.fontSize, fontFamily: session.fontFamily, align: session.align,
+      bold: false, italic: false, underline: false, strike: false,
+      color: INK, highlight: '', fill: session.bg || DEFAULT_SHAPE_FILL,
+      borderColor: '#1f2933', borderStyle: 'solid' as BorderStyle,
+    });
+    if (settings.fontSize < 4 || settings.fontSize > 400) settings.fontSize = session.fontSize;
+    if (!['left', 'center', 'right'].includes(settings.align)) settings.align = session.align;
+    if (!['solid', 'dashed', 'dotted', 'none'].includes(settings.borderStyle)) settings.borderStyle = 'solid';
+    for (const key of ['color', 'highlight', 'fill', 'borderColor'] as const)
+      if (settings[key] && !CSS.supports('color', settings[key])) settings[key] = key === 'color' ? INK : key === 'highlight' ? '' : key === 'fill' ? DEFAULT_SHAPE_FILL : '#1f2933';
+    return settings;
+  }
+
+  private rememberTextSettings(patch: object): void {
+    const box = this.edit || (this.barSelId ? this.boxObj(this.barSelId) : null);
+    if (!box) return;
+    saveToolSettings(box.shape ? 'text-shape' : box.bg != null ? 'text-sticky' : 'text', patch);
+  }
+
   private openEditor(
     session: Omit<EditSession, "el" | "editable">,
     seedHtml = "",
     selectAll = false,
     caretAt?: { x: number; y: number },
   ): void {
+    const settings = this.textSettings(session);
+    if (!session.id && !session.branchParent) {
+      session.fontSize = settings.fontSize; session.fontFamily = settings.fontFamily;
+      session.align = settings.align;
+      if (session.shape) { session.bg = settings.fill; session.borderColor = settings.borderColor; session.borderStyle = settings.borderStyle; }
+    }
     this.bar.hide();
     const el = document.createElement("div");
     el.className = "komu-text komu-text-editor";
@@ -2710,6 +2742,17 @@ export class TextLayer {
       this.scheduleEditBroadcast(); this.updateBranchDraft();
       if (!this.edit?.branchParent && !session.shape && !session.bg) this.branches.preview(session, session.id ?? undefined);
       else this.branches.layout();
+      requestAnimationFrame(() => {
+        if (this.edit?.editable !== editable || document.activeElement !== editable) return;
+        const selection = window.getSelection();
+        if (!selection?.rangeCount || !editable.contains(selection.focusNode)) return;
+        const range = selection.getRangeAt(0).cloneRange(); range.collapse(false);
+        const rect = range.getBoundingClientRect(), bounds = this.opts.container.getBoundingClientRect();
+        if (!rect.height) return;
+        const top = bounds.top + 72, bottom = bounds.bottom - 96;
+        const deltaY = rect.bottom > bottom ? bottom - rect.bottom : rect.top < top ? top - rect.top : 0;
+        if (deltaY && bottom > top) this.opts.onCaretPan?.(deltaY);
+      });
     });
     editable.addEventListener("keydown", (e) => {
       // Esc or ⌘/Ctrl+Enter commits.
@@ -2739,7 +2782,7 @@ export class TextLayer {
       this.commit(keepTool);
     });
 
-    editable.focus();
+    editable.focus({ preventScroll: true });
     this.updateBranchDraft();
     if (!session.branchParent && !session.shape && !session.bg) this.branches.preview(session, session.id ?? undefined);
     else this.branches.layout();
@@ -2747,6 +2790,12 @@ export class TextLayer {
     else if (selectAll) this.selectAllEditor(editable);
     else this.caretToEnd(editable);
     document.execCommand("styleWithCSS", false, "true"); // marks emit inline-style spans (serialisable)
+    if (!session.id && !seedHtml) {
+      for (const [key, command] of [['bold', 'bold'], ['italic', 'italic'], ['underline', 'underline'], ['strike', 'strikeThrough']] as const)
+        if (document.queryCommandState(command) !== settings[key]) document.execCommand(command, false);
+      document.execCommand('foreColor', false, settings.color);
+      document.execCommand('hiliteColor', false, settings.highlight || 'transparent');
+    }
     this.barSelId = null; // editing takes over the bar from any selection-mode display
     clearTimeout(this.barTimer);
     this.barTimer = window.setTimeout(() => {
@@ -2932,6 +2981,7 @@ export class TextLayer {
     return o?.type === "text" ? o : null;
   }
   private applyBlock(p: { fontFamily?: string; fontSize?: number; align?: TextAlign }): void {
+    this.rememberTextSettings(p);
     if (this.edit) return this.setEditBlock(p);
     if (this.barSelId) setTextStyle(this.opts.doc, this.barSelId, p); // observer re-reflects the bar
   }
@@ -2940,10 +2990,14 @@ export class TextLayer {
     if (this.barSelId) setTextShape(this.opts.doc, this.barSelId, kind, custom);
   }
   private applyFill(color: string): void {
+    this.rememberTextSettings({ fill: color });
+    const box = this.edit || (this.barSelId ? this.boxObj(this.barSelId) : null);
+    if (box?.bg != null || box?.shape) this.opts.container.dispatchEvent(new CustomEvent(box.shape ? 'shape-color' : 'sticky-color', { detail: { color }, bubbles: true }));
     if (this.edit) return this.setEditFill(color);
     if (this.barSelId) setTextStyle(this.opts.doc, this.barSelId, { bg: color });
   }
   private applyBorder(p: { color?: string; style?: BorderStyle }): void {
+    this.rememberTextSettings({ ...(p.color != null ? { borderColor: p.color } : {}), ...(p.style != null ? { borderStyle: p.style } : {}) });
     if (this.edit) return this.setEditBorder(p);
     if (this.barSelId) {
       const patch: { borderColor?: string; borderStyle?: BorderStyle } = {};
@@ -2960,11 +3014,13 @@ export class TextLayer {
   /** Toggle a boolean mark (bold/italic/…) across the whole selected box (selection mode only). */
   private applyBoxMark(mark: string): void {
     const obj = this.barSelId ? this.boxObj(this.barSelId) : null;
+    if (obj && ['bold', 'italic', 'underline', 'strike'].includes(mark)) this.rememberTextSettings({ [mark]: !obj.runs.filter(run => run.text.length).every(run => run[mark as BoolMark]) });
     if (obj && this.barSelId)
       setTextRuns(this.opts.doc, this.barSelId, toggleBoolMarkAllRuns(obj.runs, mark as BoolMark));
   }
   /** Set a colour/highlight/link across the whole selected box (selection mode only). */
   private applyBoxRunMark(key: "color" | "highlight" | "link", value: string): void {
+    if (key !== 'link') this.rememberTextSettings({ [key]: value });
     const obj = this.barSelId ? this.boxObj(this.barSelId) : null;
     if (obj && this.barSelId)
       setTextRuns(this.opts.doc, this.barSelId, setMarkAllRuns(obj.runs, key, value));
@@ -5320,7 +5376,7 @@ export class TextLayer {
         return [resumed.editable, resumed.editable.childNodes.length];
       };
       const [a, ao] = point(anchor), [f, fo] = point(focus);
-      resumed.editable.focus();
+      resumed.editable.focus({ preventScroll: true });
       window.getSelection()?.setBaseAndExtent(a, ao, f, fo);
       resumed.editable.scrollTop = scrollTop; resumed.editable.scrollLeft = scrollLeft;
     };

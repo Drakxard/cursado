@@ -25,7 +25,7 @@ export function paintStudy(el: HTMLElement, obj: TextObject): boolean {
   }
   if (study.kind === 'pdf' || study.kind === 'board') {
     el.dataset.pinned = String(!!study.pinned)
-    el.title = 'Un clic para editar el nombre · Doble clic para abrir' + (study.kind === 'pdf' ? ' · Mantener presionado para fijar' : '')
+    el.title = (study.kind === 'pdf' ? 'Clic en el nombre para editar · Clic en el borde para seleccionar' : 'Un clic para editar el nombre') + ' · Doble clic para abrir' + (study.kind === 'pdf' ? ' · Mantener presionado para fijar' : '')
     return false
   }
   el.style.overflow = 'hidden'

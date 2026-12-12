@@ -1,4 +1,5 @@
 import { installNightReadability } from "./night-readability";
+import { readToolSettings, saveToolSettings } from './tool-settings';
 import { installStudyBridge } from "./study-bridge";
 import { createBoardSearch } from "./board-search";
 import { loadBoardIdentity, saveBoardIdentity, PROFILE_KEY } from "./identity";
@@ -416,12 +417,14 @@ const dock = document.querySelector("komu-tool-dock");
 const drawBarEl = document.querySelector("komu-draw-bar");
 if (drawBarEl) {
   drawBarEl.swatches = SWATCHES;
-  drawBarEl.color = penColor;
+  const saved = drawBarEl.preferences;
+  canvas.setColor(saved.color); canvas.setWidth(saved.width); canvas.setStyle(saved.style);
 }
 const stickyBarEl = document.querySelector("komu-sticky-bar");
 if (stickyBarEl) {
-  stickyBarEl.color = DEFAULT_STICKY_COLOR;
-  canvas.setStickyColor(DEFAULT_STICKY_COLOR);
+  const saved = readToolSettings('sticky', { color: DEFAULT_STICKY_COLOR });
+  stickyBarEl.color = CSS.supports('color', saved.color) ? saved.color : DEFAULT_STICKY_COLOR;
+  canvas.setStickyColor(stickyBarEl.color);
 }
 const shapeMenuEl = document.querySelector("komu-shape-menu");
 const shapePanelEl = document.querySelector("komu-shape-panel");
@@ -836,7 +839,9 @@ app?.addEventListener("pen-change", (e) => {
 
 // <komu-sticky-bar> emits `sticky-color` (bubbling) → set the colour for the next/edited sticky note.
 app?.addEventListener("sticky-color", (e) => {
-  canvas.setStickyColor((e as CustomEvent<{ color: string }>).detail.color);
+  const { color } = (e as CustomEvent<{ color: string }>).detail;
+  canvas.setStickyColor(color); saveToolSettings('sticky', { color });
+  if (stickyBarEl) stickyBarEl.color = color;
 });
 
 // <komu-shape-menu> / <komu-shape-panel> emit `shape-change` → either set the shape box drawn next
@@ -859,7 +864,12 @@ app?.addEventListener("shape-change", (e) => {
   if (embeddedStudy) selectTool('shapes');
   refreshInsertActive();
 });
-app?.addEventListener('shape-color', event => canvas.setShapeColor((event as CustomEvent<{ color: string }>).detail.color));
+app?.addEventListener('shape-color', event => {
+  const { color } = (event as CustomEvent<{ color: string }>).detail;
+  canvas.setShapeColor(color);
+  if (shapeMenuEl) shapeMenuEl.color = color;
+  saveToolSettings('shape', { color }); saveToolSettings('text-shape', { fill: color });
+});
 // "More shapes" opens the shapes library panel, which replaces the small menu while open; closing
 // it (X / Escape / a pick on phones / a tool switch) hands the sheet back to the Shapes tool.
 function openShapePanel(): void {

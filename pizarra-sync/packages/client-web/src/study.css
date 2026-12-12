@@ -142,3 +142,8 @@
   .study-embedded .shape-menu .sm-more{width:auto;min-width:0;flex-basis:auto}
   .study-embedded .sticky-bar .sw{flex-basis:26px;width:26px;height:26px;min-width:26px}
 }
+.study-theory-control { position: fixed; z-index: 12; display: flex; flex-wrap: wrap; max-width: 260px; gap: 2px; padding: 3px; background: var(--surface, #fff); border: 1px solid var(--border, #aaa); border-radius: 14px; box-shadow: 0 1px 4px #0002; }
+.study-theory-control[hidden],.study-question-progress[hidden] { display: none; }
+.study-theory-switch { border: 0; border-radius: 12px; padding: 4px 9px; background: transparent; color: var(--ink, #202020); font: 12px system-ui; cursor: pointer; }
+.study-question-progress { width: 100%; text-align: center; color: var(--muted, #666); font: 11px system-ui; }
+.study-theory-switch[aria-checked="true"] { background: #166534; color: white; }

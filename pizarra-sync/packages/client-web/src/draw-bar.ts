@@ -11,6 +11,7 @@ import "./color-picker";
 import type { CoColorPicker } from "./color-picker";
 import { wireSheetHandle } from "./mobile-sheet";
 import { TOUCH_MEDIA } from "./platform";
+import { readToolSettings, saveToolSettings } from './tool-settings';
 import { applyTranslations, t } from "./i18n";
 
 /** The `pen-change` event detail — only the changed field(s) are present. */
@@ -111,8 +112,15 @@ export class CoDrawBar extends HTMLElement {
     this.setAttribute("data-i18n-aria", "draw.barLabel");
     if (this.#wired) return;
     this.#wired = true;
+    const saved = readToolSettings('draw', { color: this.#color, width: this.#width, brush: 'pen', dash: 'solid' });
+    if (CSS.supports('color', saved.color)) this.#color = saved.color;
+    if (saved.width >= .1 && saved.width <= 200) this.#width = saved.width;
+    if (saved.brush === 'pen' || saved.brush === 'highlighter') this.#brush = saved.brush;
+    if (saved.dash === 'solid' || saved.dash === 'dotted') this.#dash = saved.dash;
     this.#build();
   }
+
+  get preferences(): Required<PenChange> { return { color: this.#color, width: this.#width, style: this.#style() }; }
 
   get swatches(): string[] {
     return this.#swatches;
@@ -390,6 +398,7 @@ export class CoDrawBar extends HTMLElement {
   }
 
   #emit(detail: PenChange): void {
+    saveToolSettings('draw', { color: this.#color, width: this.#width, brush: this.#brush, dash: this.#dash });
     this.dispatchEvent(new CustomEvent("pen-change", { detail, bubbles: true }));
   }
 }

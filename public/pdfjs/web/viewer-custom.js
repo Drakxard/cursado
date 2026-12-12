@@ -2569,12 +2569,33 @@
     button.hidden = true;
     button.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="pin-head" fill="none" d="m16 3 5 5-4 1-3 5-1 4-7-7 4-1 5-3z"/><path fill="none" d="m9 15-6 6"/></svg>';
     button.addEventListener("click", () => {
-      const hash = state.boardReadingHash || state.app?.pdfViewer?._location?.pdfOpenParams;
+      if (!state.boardNodeContext?.canPin) return;
+      const viewer = state.app?.pdfViewer;
+      // Scroll/zoom notifications can still be queued when the pin is clicked.
+      // Refresh first so the anchor belongs to the current paragraph on screen.
+      viewer?.update();
+      const hash = viewer?._location?.pdfOpenParams || state.boardReadingHash;
       if (!state.boardNodeContext?.canPin || typeof hash !== "string") return;
       button.disabled = true;
-      postToParent({type:"viewerToggleNodePosition",hash});
+      let anchor;
+      try {
+        const params = new URLSearchParams(hash.replace(/^#/, "")), page = Number(params.get("page")), coordinates = params.get("zoom")?.split(",");
+        const view = state.app.pdfViewer.getPageView(page - 1), viewport = view?.pdfPage?.getViewport({scale:1});
+        if (viewport && coordinates?.length >= 3 && coordinates[1].trim() && coordinates[2].trim()) {
+          const point = viewport.convertToViewportPoint(Number(coordinates[1]), Number(coordinates[2]));
+          if (point.every(Number.isFinite)) anchor = {version:1,page,x:Math.max(0,Math.min(1,point[0]/viewport.width)),y:Math.max(0,Math.min(1,point[1]/viewport.height))};
+        }
+      } catch { /* The original reading hash remains usable by older clients. */ }
+      postToParent({type:"viewerToggleNodePosition",hash,anchor});
     });
     document.getElementById("toolbarViewerRight")?.prepend(button);
+    document.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.repeat || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.defaultPrevented) return;
+      if (isEditableTarget(event.target) || event.target?.closest?.('button,a,select,[role="button"],[role="dialog"]')) return;
+      if (!state.boardNodeContext?.canPin || button.disabled || button.hidden) return;
+      event.preventDefault(); event.stopImmediatePropagation(); button.click();
+    }, true);
+    button.setAttribute("aria-keyshortcuts", "Enter");
     updateNodePositionButton();
   }
 

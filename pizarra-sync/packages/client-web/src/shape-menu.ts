@@ -8,6 +8,7 @@
 
 import { shapeDef, shapeIconSvg, type ConnectorKind } from "@komuboard/shared";
 import './color-picker';
+import { readToolSettings, saveToolSettings } from './tool-settings';
 import type { CoColorPicker } from './color-picker';
 
 import { applyTranslations, onLocaleChange, t } from "./i18n";
@@ -80,7 +81,11 @@ export class CoShapeMenu extends HTMLElement {
   #armed: ArmedMeta | null = null;
   #wired = false;
   #study = false;
-  #color = '#8950ff';
+  #color = (() => { const saved = readToolSettings('shape', { color: '#8950ff' }); return CSS.supports('color', saved.color) ? saved.color : '#8950ff'; })();
+  set color(color: string) {
+    this.#color = color;
+    this.querySelector<HTMLElement>('.study-shape-color')?.style.setProperty('--shape-color', color);
+  }
   #picker: CoColorPicker | null = null;
   #lifetime = new AbortController();
 
@@ -120,6 +125,7 @@ export class CoShapeMenu extends HTMLElement {
         this.#picker = document.createElement('komu-color-picker'); document.body.append(this.#picker);
         this.#picker.addEventListener('color-change', event => {
           this.#color = (event as CustomEvent<{ color: string }>).detail.color;
+          saveToolSettings('shape', { color: this.#color });
           color.style.setProperty('--shape-color', this.#color);
           this.dispatchEvent(new CustomEvent('shape-color', { detail: { color: this.#color }, bubbles: true }));
         });

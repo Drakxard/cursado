@@ -13,6 +13,7 @@ import { readImportantTasks, importantTaskProgress, importantCountdownStyle } fr
 import { cooperationStudyRoomId } from '@/lib/client/cooperation'
 import { startVisibleTask } from '@/lib/client/visible-task'
 import { writeStudyBoardLocation } from '@/lib/study-location'
+import { StudyTheory, type StudyTheoryControl } from './study-theory'
 
 export type StudyTopicBoardProps = {
   boardId: string; name: string; rootHandle: FileSystemDirectoryHandle | null; onClose: () => void
@@ -49,6 +50,7 @@ export function StudyTopicBoardOverlay(props: StudyTopicBoardProps) {
 
 function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoomId, cooperationSubjectId, onClose, onNavigate, onCancel, backLabel = 'Volver a Estudio', pagesRootId, onPage }: StudyTopicBoardProps & { onNavigate: (value: Destination) => void; onCancel: () => void; pagesRootId: string; onPage: (page: { boardId: string; name: string }) => void }) {
   const [session] = useState(() => crypto.randomUUID())
+  const theoryControl = useRef<StudyTheoryControl | null>(null)
   const frame = useRef<HTMLIFrameElement>(null), library = useRef<HTMLIFrameElement>(null), readerFrame = useRef<HTMLIFrameElement>(null)
   const [frameSrc, setFrameSrc] = useState<string | null>(null)
   const frameBoardId = useRef<string | null>(null)
@@ -175,7 +177,14 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
     else if (context) { const reference = boardPdfReference(context.reference); if (reference) openReader(reference, context) }
     else send('request-pdf-context')
   }
-  const close = (action: () => void = onClose) => { if (!ready) { action(); return }; pendingClose.current = action; setClosing(true); send('close') }
+  const close = async (action: () => void = onClose) => {
+    setClosing(true)
+    try {
+      await theoryControl.current?.finish()
+      if (!ready) { action(); return }
+      pendingClose.current = action; send('close')
+    } catch (reason) { setClosing(false); setError(String(reason)) }
+  }
   const navigate = (reference: BoardLinkReference) => {
     const id = reference.boardId.startsWith('local:important-') ? reference.boardId.slice(16) : reference.boardId
     if (!/^[a-zA-Z0-9-]{1,100}$/.test(id)) { setError('Este acceso no pertenece a una pizarra de Estudio.'); return }
@@ -276,7 +285,7 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
           ...(isReader ? { ...readerContext.current, requestId: readerRequest.current, readingPosition: readerContext.current.readingPosition || positions.current.get(pdfKey(live.current.reader!)) } : {}) }, { targetOrigin: location.origin })
       }
       if (isReader && data.type === 'board-library:pin-position' && data.nodeId === readerContext.current.nodeId && data.pdfId === readerContext.current.pdfId && readerContext.current.canPin) {
-        send('pin-reading-position', { nodeId: data.nodeId, pdfId: data.pdfId, hash: data.hash, pinned: !readerContext.current.positionPinned })
+        send('pin-reading-position', { nodeId: data.nodeId, pdfId: data.pdfId, hash: data.hash, anchor: data.anchor, pinned: !readerContext.current.positionPinned })
       }
       if (isReader && ['board-library:reader-rendered', 'board-library:reader-error'].includes(data.type)) {
         if (data.requestId && data.requestId !== readerRequest.current) return
@@ -348,6 +357,7 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
     send('insert', { object }); setMenu(false); focusBoard();
   }
   return <div role="dialog" aria-modal="true" aria-label={`Pizarra de ${name}`} className="fixed inset-0 z-[150] bg-white text-slate-900">
+    <StudyTheory key={boardId} frame={frame} rootHandle={rootHandle} boardId={boardId} session={session} control={theoryControl} theme={boardTheme} />
     {imageReader && <StudyImageViewer {...imageReader} theme={boardTheme} nightImages={nightImages} onClose={() => { setImageReader(null); requestAnimationFrame(focusBoard) }} />}
     <div inert={!!imageReader} style={{ display: 'contents' }}>
     <div className="flex h-full">

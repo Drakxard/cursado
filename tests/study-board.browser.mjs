@@ -81,7 +81,7 @@ async function fixture(context) {
     return route.fulfill({ contentType: 'text/html', body: `<p>${reader ? 'PDF de prueba' : 'Inicio de Estudio'}</p><script>
       window.visibility=[];const params=new URLSearchParams(location.search),session=params.get('session'),boardId=params.get('boardId');
       const send=(type,data={})=>parent.postMessage({type,session,boardId,...data},location.origin);
-      window.pinAt=hash=>send('board-library:pin-position',{nodeId:window.context.nodeId,pdfId:window.context.pdfId,hash});
+      window.pinAt=(hash,anchor)=>send('board-library:pin-position',{nodeId:window.context.nodeId,pdfId:window.context.pdfId,hash,anchor});
       addEventListener('message',event=>{if(event.source!==parent||event.origin!==location.origin)return;
         if(['board-library:init','board-library:reader-open'].includes(event.data.type)){window.context=event.data;window.reference=event.data.reference||window.reference;if(event.data.readingPosition)window.restoreHidden=frameElement.parentElement.getAttribute('aria-hidden');if(window.reference)setTimeout(()=>send('board-library:reader-rendered',{requestId:event.data.requestId}),200);}
         if(event.data.type==='board-library:reader-context')window.context=event.data;
@@ -98,6 +98,66 @@ function onePagePdf() {
   return Buffer.from(pdf)
 }
 const engine = page => page.frames().find(frame => frame.url().includes('/study-board/index.html'))
+
+test('PDF theory creates editable native branches once and restores preparation through undo and redo', { timeout:60000 }, async t => {
+  const browser=await chromium.launch({channel:process.env.CI?undefined:'chrome'});t.after(()=>browser.close())
+  const context=await browser.newContext({viewport:{width:1440,height:1000}});await fixture(context)
+  const page=await context.newPage();await page.goto(origin+'/study-fixture?board=theory-native');await loaded(page)
+  const frame=engine(page), rootId='pdf:theory-native:1'
+  await page.evaluate(async rootId=>{
+    const root=await navigator.storage.getDirectory(),segment=id=>encodeURIComponent(id).replace(/\./g,'%2E')
+    const prefix='progreso/pizarra-sync/teoria/theory-native/'+segment(rootId)
+    const put=async(name,value)=>{let dir=root;const parts=(prefix+'/'+name).split('/');for(const p of parts.slice(0,-1))dir=await dir.getDirectoryHandle(p,{create:true});const writer=await(await dir.getFileHandle(parts.at(-1),{create:true})).createWritable();await writer.write(JSON.stringify(value));await writer.close()}
+    await put('source.json',{version:1,hash:'fixture',fileName:'Uno.pdf',blocks:[{id:'block',text:'Contenido del documento',page:1,bbox:[0,0,100,100],region:null}],batches:[]})
+    await put('tree.json',{version:1,nodes:[{id:'a',parentId:null,title:'Tema A',blockIds:['block']},{id:'b',parentId:null,title:'Tema B',blockIds:['block']},{id:'a1',parentId:'a',title:'Subtema A1',blockIds:['block']}]})
+  },rootId)
+  await page.locator('iframe').first().focus();await frame.evaluate(id=>window.__komuboard.canvas.selectById(id),rootId)
+  await frame.locator('body').press('Control+Enter')
+  await expect(frame.getByRole('switch',{name:'+Teoría',exact:true})).toBeVisible()
+  assert.equal(await frame.evaluate(id=>window.__komuboard.canvas.textLayer.branches.index.parents.get(id+':theory:a1'),rootId),rootId+':theory:a')
+  await frame.evaluate(id=>window.__komuboard.doc.getMap('objects').get(id+':theory:a').set('runs',[{text:'Tema corregido'}]),rootId)
+  const count=await frame.evaluate(()=>window.__komuboard.doc.getMap('objects').size)
+  await frame.locator('body').press('Control+Enter')
+  assert.equal(await frame.evaluate(()=>window.__komuboard.doc.getMap('objects').size),count)
+  assert.equal(await frame.evaluate(id=>window.__komuboard.doc.getMap('objects').get(id+':theory:a').get('runs')[0].text,rootId),'Tema corregido')
+  await frame.evaluate(()=>window.__komuboard.canvas.undo()) // title edit
+  await frame.evaluate(()=>window.__komuboard.canvas.undo()) // generated tree and its preparation marker
+  await expect(frame.getByRole('switch',{name:'+Teoría',exact:true})).toHaveCount(0)
+  assert.equal(await frame.evaluate(id=>window.__komuboard.doc.getMap('objects').has(id+':theory:a'),rootId),false)
+  await frame.evaluate(()=>window.__komuboard.canvas.redo())
+  await expect(frame.getByRole('switch',{name:'+Teoría',exact:true})).toBeVisible()
+  assert.equal(await frame.evaluate(id=>window.__komuboard.doc.getMap('objects').get(id+':theory:a').get('runs')[0].text,rootId),'Tema A')
+})
+
+test('PDF questions follow native tree selection, preserve X on return and keep the microphone off until requested', {timeout:60000},async t=>{
+  const browser=await chromium.launch({channel:process.env.CI?undefined:'chrome'});t.after(()=>browser.close())
+  const context=await browser.newContext({viewport:{width:1440,height:1000}});await fixture(context)
+  let requests=0
+  await context.route('**/api/study-theory/questions',route=>{requests++;return route.fulfill({contentType:'text/plain',body:'¿Qué precisión corresponde a '+route.request().postDataJSON().fragment+'?'})})
+  await context.addInitScript(()=>{window.microphoneRequests=0;Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>{window.microphoneRequests++;throw new Error('El micrófono no debe activarse al navegar')}}})})
+  const page=await context.newPage();await page.goto(origin+'/study-fixture?board=question-native');await loaded(page)
+  const frame=engine(page),rootId='pdf:question-native:1',nodes=[rootId,rootId+':theory:a',rootId+':theory:b',rootId+':theory:a1']
+  await send(page,'theory-prepared',{rootId,tree:{version:1,nodes:[{id:'a',parentId:null,title:'Tema A',blockIds:['b0']},{id:'b',parentId:null,title:'Tema B',blockIds:['b1']},{id:'a1',parentId:'a',title:'Subtema A1',blockIds:['b2']}]}})
+  await expect(frame.getByRole('switch',{name:'+Preguntas',exact:true})).toBeVisible()
+  await page.evaluate(async({rootId,nodes})=>{
+    const root=await navigator.storage.getDirectory(),prefix='progreso/pizarra-sync/teoria/question-native/'+encodeURIComponent(rootId)
+    const put=async(name,value)=>{let dir=root;const parts=(prefix+'/'+name).split('/');for(const p of parts.slice(0,-1))dir=await dir.getDirectoryHandle(p,{create:true});const writer=await(await dir.getFileHandle(parts.at(-1),{create:true})).createWritable();await writer.write(JSON.stringify(value));await writer.close()}
+    await put('source.json',{version:1,hash:'source',fileName:'Uno.pdf',batches:[],blocks:Array.from({length:4},(_,i)=>({id:'b'+i,text:'Libro '+i,page:1,bbox:null,region:{page:1,rotation:0,x1:0,y1:i*.2,x2:1,y2:i*.2+.15}}))})
+    await put('takes.json',{version:1,drafts:{},takes:Object.fromEntries(nodes.map((nodeId,i)=>[nodeId,{version:1,id:'explanation-'+i,nodeId,state:'confirmed',transcript:'Explicación de '+nodeId,mimeType:'audio/webm',chunks:[],transcriptionComplete:true,createdAt:'now',updatedAt:'now'}]))})
+  },{rootId,nodes})
+  await frame.evaluate(({rootId,nodes})=>window.__komuboard.doc.transact(()=>nodes.forEach((id,i)=>{const y=[.05,.25,.65,.45][i];window.__komuboard.doc.getMap('objects').get(id).set('branchPdfPosition',{pdfId:rootId,hash:'#page=1&zoom=100,0,'+(800*(1-y)),anchor:{version:1,page:1,x:.1,y}})})),{rootId,nodes})
+  await frame.getByRole('switch',{name:'+Preguntas',exact:true}).click()
+  const subtitle=page.getByRole('status',{name:'Pregunta del imitador',exact:true})
+  await expect(subtitle).toContainText('Libro 0');assert.equal(requests,4)
+  await frame.evaluate(id=>window.__komuboard.canvas.selectById(id),nodes[3])
+  await expect(subtitle).toContainText('Libro 2')
+  await page.getByRole('button',{name:'No sé — ocultar pregunta',exact:true}).click();await expect(subtitle).toHaveCount(0)
+  await frame.evaluate(id=>window.__komuboard.canvas.selectById(id),rootId);await expect(subtitle).toContainText('Libro 0')
+  await frame.evaluate(id=>window.__komuboard.canvas.selectById(id),nodes[3]);await expect(subtitle).toHaveCount(0)
+  assert.equal(await page.evaluate(()=>window.microphoneRequests),0)
+  await frame.locator('body').press('Escape');await frame.locator('body').press('Escape')
+  await expect(page.getByRole('toolbar',{name:'Responder pregunta'})).toHaveCount(0)
+})
 async function loaded(page, board) {
   try { await expect.poll(async () => { try { const frame=engine(page); if(board && !frame?.url().includes('topicBoard='+board))return false; return Boolean(await frame?.evaluate(() => window.__komuboard?.doc.getMap('study-migration').get('complete'))) } catch { return false } }, { timeout: 20000 }).toBe(true) }
   catch (error) { console.error('Study startup:', await page.locator('body').innerText(), await engine(page)?.locator('body').innerText()); throw error }
@@ -529,9 +589,9 @@ test('tree nodes retain independent PDF source positions and restore them before
   await expect(engine(page).locator('.komu-text-editor')).toHaveCount(0)
   assert.equal(await engine(page).evaluate(() => window.__komuboard.doc.getMap('objects').get('topic-a').get('runs').map(run => run.text).join('')), 'Tema editado <')
   await expect.poll(() => engine(page).evaluate(id => window.__komuboard.doc.getMap('objects').get(id).get('study').pinned, pdfId)).toBe(true)
-  await reader.evaluate(() => { window.retainedSource = 'same PDF';window.pinAt('#page=2&zoom=125,0,420') })
+  await reader.evaluate(() => { window.retainedSource = 'same PDF';window.pinAt('#page=2&zoom=125,0,420',{version:1,page:2,x:0,y:.4}) })
   const position = id => engine(page).evaluate(id => window.__komuboard.doc.getMap('objects').get(id).get('branchPdfPosition'), id)
-  await expect.poll(() => position('topic-a')).toEqual({pdfId,hash:'#page=2&zoom=125,0,420'})
+  await expect.poll(() => position('topic-a')).toEqual({pdfId,hash:'#page=2&zoom=125,0,420',anchor:{version:1,page:2,x:0,y:.4}})
   await reader.locator('body').press('<')
   await expect(topicEditor).toBeFocused()
   assert.equal(await engine(page).evaluate(() => window.getSelection().toString()), 'Tema')
@@ -578,7 +638,7 @@ test('PDF context follows the selected branch even when another PDF is pinned', 
         { id: 'root', branchEnabled: true },
         { id: 'topic', branchParent: 'local-branch' },
         { id: 'local-branch', branchParent: 'root' },
-        { id: 'unrelated', branchEnabled: true },
+        { id: 'unrelated', branchEnabled: true, x:3000, y:2000 },
       ]) {
         const map = new MapType()
         for (const [key, value] of Object.entries({ type: 'text', x: 400, y: 300, runs: [{ text: row.id }], fontSize: 24, fontFamily: 'Arial', align: 'left', authorId: 'test', ...row })) map.set(key, value)
@@ -594,7 +654,9 @@ test('PDF context follows the selected branch even when another PDF is pinned', 
   assert.equal(await reader.evaluate(() => window.reference.materialId), 1)
   assert.equal(await reader.evaluate(() => window.context.nodeId), 'topic')
   await reader.locator('body').press('<')
+  await expect(pdf).not.toBeVisible()
   await engine(page).evaluate(() => window.__komuboard.canvas.selectById('unrelated'))
+  assert.equal(await engine(page).evaluate(()=>window.__komuboard.canvas.studyBranchContext().index.parents.get('unrelated')),undefined)
   await engine(page).locator('body').press('<')
   await expect(pdf).not.toBeVisible()
 })
@@ -880,6 +942,70 @@ test('diagram chooser previews PlantUML, handles errors, cancels and imports int
   assert.equal(lateImporterRequests, 0, 'inserting and editing diagrams must not fetch a lazy importer')
 })
 
+test('PDF access selects outside its name and edits only a tap on the text', { timeout: 60000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
+  const context = await browser.newContext(); await fixture(context)
+  const page = await context.newPage(); await page.goto(origin + '/study-fixture?board=first'); await loaded(page)
+  await page.getByRole('button', { name: 'Aceptar', exact: true }).click()
+  const frame = engine(page)
+  const id = await frame.evaluate(() => {
+    const { doc, canvas } = window.__komuboard
+    const pdf = [...doc.getMap('objects').values()].find(m => m.get('study')?.kind === 'pdf')
+    doc.transact(() => { pdf.set('x', 200); pdf.set('y', 250); pdf.set('width', 400); pdf.set('height', 100) })
+    canvas.restoreStudyView({ x: 0, y: 0, zoom: 1 }); canvas.setTool('select'); return pdf.get('id')
+  })
+  const card = frame.locator(`[data-id="${id}"][data-study="pdf"]`)
+  await card.click({ position: { x: 390, y: 90 }, force: true })
+  await page.waitForTimeout(600)
+  await expect(frame.locator('.komu-text-editor')).toHaveCount(0)
+  assert.deepEqual(await frame.evaluate(() => window.__komuboard.canvas.studySelectionIds()), [id])
+  const point = await card.evaluate(el => {
+    const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()
+    const range = document.createRange(); range.selectNodeContents(text)
+    const rect = range.getClientRects()[0], box = el.getBoundingClientRect()
+    return { x: rect.left - box.left + 5, y: rect.top - box.top + rect.height / 2 }
+  })
+  await card.click({ position: point, force: true })
+  await expect(frame.locator('.komu-text-editor')).toBeVisible()
+})
+
+test('manual tool settings survive reload and long typing pans vertically without changing zoom', { timeout: 90000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
+  const context = await browser.newContext(); await fixture(context)
+  const page = await context.newPage(); await page.goto(origin + '/study-fixture?board=first'); await loaded(page)
+  await page.getByRole('button', { name: 'Aceptar', exact: true }).click()
+  let frame = engine(page)
+  await frame.locator('[data-tool="pen"]').click()
+  await frame.locator('komu-draw-bar [data-color="#f24822"]').click()
+  await frame.locator('komu-draw-bar [data-pop="width"]').click()
+  await frame.locator('[data-width]').evaluate(input => { input.value = '13'; input.dispatchEvent(new Event('input', { bubbles: true })) })
+  await page.keyboard.press('Escape')
+  await frame.evaluate(() => { const {canvas}=window.__komuboard; canvas.setTool('select'); canvas.restoreStudyView({x:0,y:0,zoom:1}); canvas.textLayer.editOrCreate({x:600,y:300}) })
+  await frame.locator('.komu-text-bar [data-act="size"]').click()
+  await frame.locator('.ctb-pop-size .ctb-pop-item').nth(2).click()
+  await page.keyboard.insertText('Preferencias')
+  await page.keyboard.press('Escape')
+  await page.reload(); await loaded(page)
+  frame = engine(page)
+  assert.deepEqual(await frame.evaluate(() => { const p=window.__komuboard.canvas.studyToolPreferences(); return [p.color,p.width] }), ['#f24822',13])
+  const before = await frame.evaluate(() => {
+    const {canvas}=window.__komuboard; canvas.setTool('select'); canvas.restoreStudyView({x:0,y:0,zoom:1})
+    canvas.textLayer.editOrCreate({x:650,y:300}); return canvas.captureStudyReviewView()
+  })
+  await expect(frame.locator('.komu-text-editor')).toHaveCSS('font-size','40px')
+  await page.keyboard.insertText(Array.from({length:35},(_,i)=>'Línea '+i).join('\n'))
+  await expect.poll(() => frame.evaluate(() => window.__komuboard.canvas.captureStudyReviewView().center.y)).toBeGreaterThan(before.center.y)
+  const after = await frame.evaluate(() => {
+    const {canvas}=window.__komuboard
+    return {view:canvas.captureStudyReviewView(),scroll:[document.querySelector('.text-layer').scrollTop,document.getElementById('board').scrollTop,document.getElementById('app').scrollTop]}
+  })
+  assert.equal(after.view.zoom,before.zoom); assert.equal(after.view.center.x,before.center.x)
+  assert.deepEqual(after.scroll,[0,0,0])
+  await frame.evaluate(() => { window.__komuboard.canvas.zoomTo(.5); window.__komuboard.canvas.zoomTo(1) })
+  const restored = await frame.evaluate(() => window.__komuboard.canvas.captureStudyReviewView())
+  assert.ok(Math.abs(restored.center.x-after.view.center.x)<.01); assert.ok(Math.abs(restored.center.y-after.view.center.y)<.01)
+})
+
 test('shortcut typography keeps its line breaks and proportions across zoom levels', { timeout: 60000 }, async t => {
   const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
   const context = await browser.newContext(); await fixture(context)
@@ -933,9 +1059,8 @@ test('PDF names edit on one click, open on double click and retain their destina
   await send(page, 'toggle-theme')
   await expect(card()).toHaveCSS('background-color', 'rgb(30, 41, 59)')
   await expect(card().locator('a')).toHaveCSS('color', 'rgb(147, 197, 253)')
-  const box = await card().boundingBox()
-  // The blank part of the object uses the engine's ordinary text editor.
-  await page.mouse.click(box.x + box.width - 25, box.y + box.height / 2)
+  // Only the rendered name enters the engine's ordinary text editor.
+  await card().locator('a').click({ force: true })
   const editor = engine(page).locator('.komu-text-editor [contenteditable=true],.komu-text-editor[contenteditable=true]')
   await expect(editor).toBeVisible()
   await expect(engine(page).locator('.komu-text-editor')).toHaveCSS('background-color', 'rgb(30, 41, 59)')
@@ -2192,7 +2317,8 @@ test('PDF and board access cards rename with one click and open with two while r
   for (const kind of ['pdf','board']) {
     const id = 'access-'+kind, card = frame.locator(`.komu-text[data-id="${id}"]:not(.komu-text-editor)`)
     const box = await card.boundingBox()
-    await page.mouse.click(box.x+box.width/2,box.y+box.height/2)
+    if (kind === 'pdf') await card.locator('a').click({ force: true })
+    else await page.mouse.click(box.x+box.width/2,box.y+box.height/2)
     const editor = frame.locator('.komu-text-editor [contenteditable=true]')
     await expect(editor).toBeVisible()
     await expect(page.getByTitle('Lector de PDF de la pizarra')).not.toBeVisible()

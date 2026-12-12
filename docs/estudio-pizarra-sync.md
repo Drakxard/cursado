@@ -1,9 +1,20 @@
 # Pizarra Sync en Estudio
 
+El modo [+Teoría para PDF](pizarra-sync-teoria.md) permite crear el árbol de temas
+con Ctrl+Enter y practicar explicaciones propias con grabación y dictado invisible.
+
 Estudio usa la copia de Pizarra Sync incluida en el repositorio, mediante
 `TopicBoardOverlay`. Los contenedores, las filas de Importantes y los accesos
 arrastrados conservan sus identificadores. `/pizarra` sigue usando su motor y
 sus archivos anteriores. No hay conversión inversa entre los motores.
+
+En los accesos PDF, un clic fuera del nombre selecciona; un clic sobre el texto
+permite renombrar y un doble clic abre el lector. En PDF.js, **Enter** fija o
+desfija la posición del nodo activo cuando el foco no está en un campo o control.
+Las preferencias manuales de lápiz, resaltador, notas, figuras y texto (colores,
+grosor, fuente, tamaño y formato) se conservan en este navegador al reabrir.
+Al escribir fuera del borde inferior, la cámara acompaña al cursor en vertical
+sin cambiar el zoom ni desplazar horizontalmente la pizarra.
 
 El cliente se compila con `npm run build:study-board`, incluido en `predev` y
 `prebuild`. El script instala el workspace pnpm con su lockfile si hace falta y

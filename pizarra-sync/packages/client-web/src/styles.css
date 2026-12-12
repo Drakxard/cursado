@@ -776,7 +776,7 @@ body {
 /* The viewport paints the dot/line grid into its own canvas at screen resolution. */
 .canvas {
   position: relative;
-  overflow: hidden;
+  overflow: clip;
   touch-action: none;
   /* Kill the mobile browser chrome that fights node selection: the long-press callout/context
      menu and accidental text selection of rendered nodes. The active editor re-enables text
@@ -3051,7 +3051,8 @@ input[type="range"] {
   position: absolute;
   inset: 0;
   z-index: 1;
-  overflow: hidden;
+  /* A hidden overflow is still scrollable by the caret. Only the camera may pan. */
+  overflow: clip;
   pointer-events: none;
 }
 /* Remote cursors render in their own Konva stage here — above the text overlay (z-index 1) so a

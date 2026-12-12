@@ -6,7 +6,7 @@ declare module "pdfjs-dist/build/pdf.mjs" {
       numPages: number
       getPage(pageNumber: number): Promise<{
         cleanup(): void
-        getViewport(options: { scale: number; rotation?: number }): { width: number; height: number }
+        getViewport(options: { scale: number; rotation?: number }): { width: number; height: number; convertToViewportPoint(x: number, y: number): number[] }
         render(options: {
           canvas: HTMLCanvasElement
           canvasContext: CanvasRenderingContext2D
