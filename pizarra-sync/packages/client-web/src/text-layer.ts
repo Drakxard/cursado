@@ -2737,6 +2737,7 @@ export class TextLayer {
       this.positionBar();
     });
     editable.addEventListener("input", () => {
+      this.deferEditingBar(editable);
       if (editable.textContent?.length) this.opts.onTextInput?.();
       if (this.edit) this.edit.branchRows = false;
       this.scheduleEditBroadcast(); this.updateBranchDraft();
@@ -2800,15 +2801,20 @@ export class TextLayer {
       document.execCommand('hiliteColor', false, settings.highlight || 'transparent');
     }
     this.barSelId = null; // editing takes over the bar from any selection-mode display
+    this.deferEditingBar(editable);
+    document.addEventListener("selectionchange", this.onSelChange);
+    this.broadcastEdit(); // announce the session so peers hide the stale copy / show it live
+  }
+
+  private deferEditingBar(editable: HTMLElement): void {
     clearTimeout(this.barTimer);
+    this.bar.hide();
     this.barTimer = window.setTimeout(() => {
       this.barTimer = 0;
       if (this.edit?.editable !== editable) return;
       this.bar.show(editable, this.barState());
       this.positionBar();
-    }, 400);
-    document.addEventListener("selectionchange", this.onSelChange);
-    this.broadcastEdit(); // announce the session so peers hide the stale copy / show it live
+    }, 5000);
   }
 
   private caretToEnd(el: HTMLElement): void {

@@ -118,7 +118,19 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
     canvas.finishStudyEdits(); checkpoint()
     if (busy || revision > savedRevision) { event.preventDefault(); (event as BeforeUnloadEvent).returnValue = '' }
   })
-  onDocument('visibilitychange', () => { if (initialized && document.visibilityState === 'hidden') { canvas.finishStudyEdits(); checkpoint() } })
+  let resumeHiddenEdit: (() => void) | undefined
+  onDocument('visibilitychange', () => {
+    if (!initialized) return
+    if (document.visibilityState === 'hidden') {
+      resumeHiddenEdit ??= canvas.suspendStudyEdits()
+      checkpoint()
+    } else {
+      const resume = resumeHiddenEdit
+      resumeHiddenEdit = undefined
+      resume?.()
+    }
+  })
+  cleanups.push(() => { resumeHiddenEdit = undefined })
   const atCenter = () => { const view = canvas.worldViewport(); return { x: view.x + view.width / 2, y: view.y + view.height / 2 } }
   const insert = (object: StudyObject) => {
     if (objectsMap(doc).has(object.id)) return
@@ -291,7 +303,15 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
     if (data.type === 'study-board:reader-visibility' && data.visible === false) {
       const resume = resumeReaderEdit; resumeReaderEdit = undefined; resume?.()
     }
-    if (data.type === 'study-board:checkpoint' && initialized) { canvas.finishStudyEdits(); checkpoint() }
+    if (data.type === 'study-board:checkpoint' && initialized) {
+      resumeHiddenEdit ??= canvas.suspendStudyEdits()
+      checkpoint()
+      if (document.visibilityState !== 'hidden') {
+        const resume = resumeHiddenEdit
+        resumeHiddenEdit = undefined
+        resume?.()
+      }
+    }
     if (data.type === 'study-board:saved' && Number.isInteger(data.revision)) savedRevision = Math.max(savedRevision, Math.min(revision, data.revision))
     if (data.type === 'study-board:night-images' && ['auto', 'original', 'invert'].includes(data.mode)) { document.documentElement.dataset.nightImages = data.mode; localStorage.setItem('study-night-images', data.mode) }
     if (data.type === 'study-board:toggle-theme') document.querySelector<HTMLElement>('[data-theme-toggle]')?.click()
