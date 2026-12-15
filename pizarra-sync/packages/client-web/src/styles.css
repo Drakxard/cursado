@@ -4114,6 +4114,21 @@ input[type="range"] {
   flex-direction: column;
   gap: 1px;
 }
+.komu-text-bar .ctb-expand { display: none; }
+.komu-text-bar.editing-compact > :not(.ctb-color):not([data-act="size"]):not(.ctb-align):not(.ctb-expand) {
+  display: none;
+}
+.komu-text-bar.editing-compact .ctb-color { order: 0; }
+.komu-text-bar.editing-compact [data-act="size"] { order: 1; }
+.komu-text-bar.editing-compact .ctb-align { order: 2; }
+.komu-text-bar.editing-compact .ctb-expand { display: flex; order: 3; }
+.komu-text-bar.editing-compact .ctb-a { display: none; }
+.komu-text-bar.editing-compact .ctb-underbar {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid rgba(127, 127, 127, .35);
+}
 .komu-text-bar .ctb-color .ctb-a {
   font-weight: 600;
   line-height: 1;

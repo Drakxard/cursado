@@ -2772,6 +2772,9 @@ export class TextLayer {
       // Focus moving into the toolbar / a popover (e.g. the size input) must not commit the box.
       const next = (e as FocusEvent).relatedTarget as HTMLElement | null;
       if (next?.closest(".komu-text-bar, .ctb-pop, komu-color-picker")) return;
+      // Leaving the browser/tab is not an instruction to finish writing. Keep the
+      // same DOM editor (and native caret/selection) until the user returns.
+      if (!next && (!document.hasFocus() || document.hidden)) return;
       // Focus moving into a tool picker (shape menu / place bars) DOES commit the box, but must not
       // also revert the tool to select: the revert would synchronously hide the menu before the
       // picked item's click registers, so e.g. picking the arrow after placing a shape silently

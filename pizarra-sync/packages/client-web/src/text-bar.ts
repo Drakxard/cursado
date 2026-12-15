@@ -249,7 +249,8 @@ export class TextBar {
       `<button class="ctb-btn ctb-hl" data-act="highlight" data-i18n-aria="text.highlight" data-i18n-tip="text.highlight"><span class="ctb-hl-box" data-hlswatch></span></button>` +
       // Alignment is available for plain text, notes and shape labels.
       `<span class="ctb-sep ctb-shape-only"></span>` +
-      `<button class="ctb-btn ctb-align" data-act="align" data-i18n-aria="text.alignment" data-i18n-tip="text.alignment"><span class="ctb-align-ico">${ico(ALIGN_SVG.left)}</span><span class="ctb-caret">▾</span></button>`;
+      `<button class="ctb-btn ctb-align" data-act="align" data-i18n-aria="text.alignment" data-i18n-tip="text.alignment"><span class="ctb-align-ico">${ico(ALIGN_SVG.left)}</span><span class="ctb-caret">▾</span></button>` +
+      `<button class="ctb-btn ctb-expand" data-act="expand" aria-label="Más opciones de texto" aria-expanded="false">&gt;</button>`;
     document.body.appendChild(el);
     applyTranslations(el);
     this.root = el;
@@ -268,6 +269,12 @@ export class TextBar {
       if (!btn.closest(".ctb-marks")) this.closeMarks();
       if (btn.dataset.mark) return this.applyMark(btn.dataset.mark);
       switch (btn.dataset.act) {
+        case "expand":
+          this.closePop();
+          this.root.classList.remove("editing-compact");
+          btn.setAttribute("aria-expanded", "true");
+          if (this.editor) this.positionOver(this.editor.getBoundingClientRect());
+          return;
         case "marks":
           return this.toggleMarks();
         case "font":
@@ -879,6 +886,8 @@ export class TextBar {
     this.editor = editor;
     this.selectionMode = false;
     this.root.classList.remove("compact-mode");
+    this.root.classList.add("editing-compact");
+    this.root.querySelector('[data-act="expand"]')?.setAttribute("aria-expanded", "false");
     this.root.style.display = "";
     this.reflect(state);
   }
@@ -887,6 +896,7 @@ export class TextBar {
     this.editor = null;
     this.selectionMode = true;
     this.root.classList.add("compact-mode");
+    this.root.classList.remove("editing-compact");
     this.root.style.display = "";
     this.reflect(state);
   }
