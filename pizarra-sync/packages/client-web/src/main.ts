@@ -1405,28 +1405,29 @@ async function runExport(format: ExportFormat | "svg", background: ExportBackgro
       else showToast(tr("toast.nothingToExport"));
       return;
     }
-    const cv = await canvas.exportCanvas({ background, selectionOnly });
-    if (!cv) {
-      showToast(tr("toast.nothingToExport"));
-      return;
-    }
     if (format === "pdf") {
-      const { jsPDF } = await import("jspdf"); // lazy — keep the PDF lib out of the main bundle
-      const w = cv.width;
-      const h = cv.height;
-      const pdf = new jsPDF({
-        orientation: w >= h ? "landscape" : "portrait",
-        unit: "px",
-        format: [w, h],
+      const { jsPDF } = await import("jspdf");
+      let pdf: InstanceType<typeof jsPDF> | undefined;
+      const size = await canvas.exportTiles({ background, selectionOnly }, (tile, region) => {
+        if (!pdf) {
+          // PDF viewers limit page dimensions to 14400 pt. Keep the same pixels
+          // when scaling an exceptionally large board into that page boundary.
+          const factor = Math.min(1, 14000 / Math.max(region.totalWidth, region.totalHeight));
+          const w = region.totalWidth * factor, h = region.totalHeight * factor;
+          pdf = new jsPDF({ orientation: w >= h ? "landscape" : "portrait", unit: "pt", format: [w, h] });
+        }
+        const sx = pdf.internal.pageSize.getWidth() / region.totalWidth;
+        const sy = pdf.internal.pageSize.getHeight() / region.totalHeight;
+        pdf.addImage(tile.toDataURL("image/png"), "PNG", region.x * sx, region.y * sy,
+          region.width * sx, region.height * sy, undefined, "FAST");
       });
-      pdf.addImage(cv.toDataURL("image/png"), "PNG", 0, 0, w, h);
-      pdf.save(`${filename}.pdf`);
+      if (size && pdf) pdf.save(`${filename}.pdf`);
+      else showToast(tr("toast.nothingToExport"));
     } else {
+      const cv = await canvas.exportCanvas({ background, selectionOnly });
+      if (!cv) { showToast(tr("toast.nothingToExport")); return; }
       const blob = await new Promise<Blob | null>((res) => cv.toBlob(res, "image/png"));
-      if (!blob) {
-        showToast(tr("toast.exportFailed"));
-        return;
-      }
+      if (!blob) { showToast(tr("toast.exportFailed")); return; }
       downloadBlob(blob, `${filename}.png`);
     }
   } catch {

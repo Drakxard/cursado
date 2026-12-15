@@ -51,7 +51,7 @@ import {
   type StrokeObject,
   type StrokeStyle,
 } from "@komuboard/shared";
-import { toCanvas, toSvg } from "html-to-image";
+import { EXPORT_SCALE, rasterBoardSvg, renderBoardTiles, type ExportOptions, type ExportTile } from "./board-export";
 import { ViewportController } from "./viewport";
 import { BRANCH_LAYOUT_ORIGIN, CONNECTOR_DOT_GAP, TextLayer } from "./text-layer";
 import { ConnectorBar } from "./connector-bar";
@@ -756,76 +756,53 @@ export class BoardCanvas {
     this.viewport.zoomToFitBox(box, 1);
   }
 
-  /** Rasterize the board to a canvas — the whole board, or just the current selection. Temporarily
-   *  frames the target region + suspends culling so off-screen objects render, captures via
-   *  html-to-image, crops to the region, then restores the live camera. `background`: "solid" (surface
-   *  fill), "transparent", or "grid" (captures #board so its dot-grid shows through). Returns null when
-   *  there's nothing to export. The caller masks the brief camera move with an opaque overlay. */
-  async exportCanvas(
-    opts: { selectionOnly?: boolean; background?: "solid" | "transparent" | "grid" } = {},
-  ): Promise<HTMLCanvasElement | null> {
-    const result = await this.captureExport(opts);
-    return result instanceof HTMLCanvasElement ? result : null;
+  /** PNG compatibility API. SVG/PDF consume tiles directly, without a giant canvas. */
+  async exportCanvas(opts: ExportOptions = {}): Promise<HTMLCanvasElement | null> {
+    let output: HTMLCanvasElement | null = null;
+    await this.exportTiles(opts, (tile, region) => {
+      if (!output) {
+        output = document.createElement("canvas");
+        output.width = region.totalWidth * EXPORT_SCALE;
+        output.height = region.totalHeight * EXPORT_SCALE;
+      }
+      const ctx = output.getContext("2d");
+      if (!ctx) throw new Error("Could not create export canvas");
+      ctx.drawImage(tile, region.x * EXPORT_SCALE, region.y * EXPORT_SCALE);
+    });
+    return output;
   }
 
-  /** Self-contained SVG with embedded fonts and images, cropped to the selected world bounds. */
-  async exportSvg(
-    opts: { selectionOnly?: boolean; background?: "solid" | "transparent" | "grid" } = {},
-  ): Promise<Blob | null> {
-    const result = await this.captureExport({ ...opts, svg: true });
-    return result instanceof Blob ? result : null;
+  /** Portable SVG: lossless PNG tiles, no HTML or external resources. */
+  async exportSvg(opts: ExportOptions = {}): Promise<Blob | null> {
+    const tiles: string[] = [];
+    const size = await this.exportTiles(opts, (canvas, tile) => {
+      tiles.push(`<image x="${tile.x}" y="${tile.y}" width="${tile.width}" height="${tile.height}" href="${canvas.toDataURL("image/png")}"/>`);
+    });
+    return size ? rasterBoardSvg(size.width, size.height, tiles) : null;
   }
 
-  private async captureExport(
-    opts: { selectionOnly?: boolean; background?: "solid" | "transparent" | "grid"; svg?: boolean },
-  ): Promise<HTMLCanvasElement | Blob | null> {
+  async exportTiles(opts: ExportOptions,
+    write: (canvas: HTMLCanvasElement, tile: ExportTile) => void | Promise<void>,
+  ): Promise<{ width: number; height: number } | null> {
     const selected = opts.selectionOnly ? new Set(this.selectionIds()) : null;
     const region = opts.selectionOnly ? this.selectionUnionRect() : this.contentBounds();
     if (!region || region.width <= 0 || region.height <= 0) return null;
-    // Breathing room around the content — ~5% of the longer side (min 32px world), so the margin looks
-    // consistent whether it's one sticky or a whole board (a flat pad is huge for the former, nil for
-    // the latter).
-    const PAD = Math.max(32, Math.round(Math.max(region.width, region.height) * 0.05));
-    const box = {
-      x: region.x - PAD,
-      y: region.y - PAD,
-      width: region.width + 2 * PAD,
-      height: region.height + 2 * PAD,
-    };
-    const sw = this.stage.width();
-    const sh = this.stage.height();
-    if (!sw || !sh) return null;
-
-    // Frame `box` in the viewport + mount every object. Cap the scale at 2× so small content exports
-    // content-proportional (not upscaled to fill the viewport); larger content still scales DOWN to
-    // fit. Either way scale ≤ the fit scale, so the content fits the viewport and nothing is clipped.
+    const pad = Math.max(32, Math.round(Math.max(region.width, region.height) * 0.05));
+    const box = { x: region.x - pad, y: region.y - pad,
+      width: Math.ceil(region.width + 2 * pad), height: Math.ceil(region.height + 2 * pad) };
     const cam = { scale: this.stage.scaleX(), x: this.stage.x(), y: this.stage.y() };
-    const scale = Math.min(sw / box.width, sh / box.height, 2);
-    const pos = {
-      x: (sw - box.width * scale) / 2 - box.x * scale,
-      y: (sh - box.height * scale) / 2 - box.y * scale,
-    };
     const selectionChrome: Element[] = [];
     try {
-      this.viewport.applyTransform(scale, pos);
+      // Render at world scale, regardless of the visible viewport or saved zoom.
+      this.viewport.applyTransform(1, { x: -box.x, y: -box.y });
       this.textLayer.setExportMode(true);
-      await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
       for (const child of this.textLayer.node.children) {
         if (!child.classList.contains("selected")) continue;
         selectionChrome.push(child);
         child.classList.remove("selected");
       }
       const bg = opts.background ?? "solid";
-      const surface =
-        getComputedStyle(document.documentElement).getPropertyValue("--surface").trim() ||
-        "#ffffff";
-      // "grid" captures #board (its CSS dot-grid renders over the surface); the others capture the
-      // transparent object overlay, optionally filled with the surface colour.
-      const node = bg === "grid" ? this.opts.container : this.textLayer.node;
-      const backgroundColor = bg === "transparent" ? undefined : surface;
-      const PIXEL = 2; // crisp on hi-dpi + when zoomed in on the exported file
-      // Filter whole object subtrees, not merely the crop: unselected overlapping objects must
-      // never leak into a selection export. Selection handles, editors and peer chrome stay out.
+      const surface = getComputedStyle(document.documentElement).getPropertyValue("--surface").trim() || "#ffffff";
       const filter = (child: HTMLElement) => {
         if (child.matches?.(".branch-controls,.branch-bar,.branch-edge-hit")) return false;
         if (child.classList?.contains("branch-layer")) return true;
@@ -841,31 +818,19 @@ export class BoardCanvas {
           (child.classList.contains("komu-text") || child.classList.contains("komu-stamp") ||
            child.classList.contains("komu-image") || child.tagName.toLowerCase() === "svg");
       };
-      if (opts.svg) {
-        const url = await toSvg(node, { backgroundColor, filter });
-        const source = await (await fetch(url)).text();
-        const doc = new DOMParser().parseFromString(source, "image/svg+xml");
-        const svg = doc.documentElement;
-        svg.setAttribute("viewBox", `${box.x * scale + pos.x} ${box.y * scale + pos.y} ${box.width * scale} ${box.height * scale}`);
-        svg.setAttribute("width", String(box.width));
-        svg.setAttribute("height", String(box.height));
-        return new Blob([new XMLSerializer().serializeToString(svg)], { type: "image/svg+xml;charset=utf-8" });
-      }
-      const full = await toCanvas(node, { pixelRatio: PIXEL, backgroundColor, filter });
-      // Crop to the framed box's on-screen rect (scaled by the pixel ratio).
-      const sx = Math.round((box.x * scale + pos.x) * PIXEL);
-      const sy = Math.round((box.y * scale + pos.y) * PIXEL);
-      const cw = Math.max(1, Math.round(box.width * scale * PIXEL));
-      const ch = Math.max(1, Math.round(box.height * scale * PIXEL));
-      const crop = document.createElement("canvas");
-      crop.width = cw;
-      crop.height = ch;
-      crop.getContext("2d")?.drawImage(full, sx, sy, cw, ch, 0, 0, cw, ch);
-      return crop;
+      const studyGrid = this.opts.container.dataset.studyGrid === "true";
+      const gridElement = this.opts.container.querySelector(".canvas-grid");
+      const grid = bg === "grid" ? { x: box.x, y: box.y,
+        spacing: studyGrid ? 12.8 : 24, radius: studyGrid ? .8 : 1.6,
+        color: gridElement ? getComputedStyle(gridElement).color : "#c4c9d4",
+        lines: this.opts.container.dataset.grid === "lines" } : undefined;
+      await renderBoardTiles(this.textLayer.node, box.width, box.height, filter,
+        bg === "transparent" ? undefined : surface, grid, write);
+      return { width: box.width, height: box.height };
     } finally {
       for (const child of selectionChrome) child.classList.add("selected");
-      this.textLayer.setExportMode(false);
       this.viewport.applyTransform(cam.scale, { x: cam.x, y: cam.y });
+      this.textLayer.setExportMode(false);
     }
   }
 
@@ -1931,6 +1896,9 @@ export class BoardCanvas {
   private bindSelection(): void {
     this.stage.on("pointerdown", (e) => {
       if (this.tool !== "select") return;
+      // The contextmenu handler owns secondary clicks. They must never start
+      // a move, clear the multi-selection or trigger two-click text editing.
+      if ((e.evt as PointerEvent).button !== 0) return;
       // Keep the active selection gesture on the canvas while crossing toolbars.
       const pointer = e.evt as PointerEvent;
       if (pointer.button === 0 && pointer.target instanceof Element)
@@ -2377,6 +2345,10 @@ export class BoardCanvas {
       y: (clientY - rect.top - this.stage.y()) / scale,
     };
     const tid = this.textLayer.hitTest(world); // the unified hit-test (boxes, stamps, ink, images)
+    const selection = this.selectionUnionRect();
+    // Empty space between selected objects belongs to the shared selection menu.
+    if (selection && world.x >= selection.x && world.x <= selection.x + selection.width &&
+      world.y >= selection.y && world.y <= selection.y + selection.height) return "object";
     if (!tid) return "canvas";
     if (!this.textLayer.isSelected(tid)) {
       this.clearSelection();

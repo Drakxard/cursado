@@ -27,6 +27,20 @@ la pizarra anterior se recupera su usuario guardado en vez de asignar otro nombr
 aleatorio. Un perfil elegido en la pizarra nueva tiene prioridad; cambiarlo se
 refleja también en las otras pestañas abiertas.
 
+El menú contextual de la selección ofrece SVG y PDF al hacer clic derecho sobre
+cualquier elemento seleccionado o en el espacio entre ellos. El clic derecho
+conserva la selección múltiple y no inicia edición ni arrastre.
+Ambos formatos usan el enfoque de exportación de Síntesis: partes PNG sin pérdida
+a escala 2 fija, independientes del zoom y del tamaño de pantalla. El SVG contiene
+solo imágenes incrustadas, sin HTML ni `foreignObject`; el PDF incorpora las mismas
+partes y conserva su resolución incluso en pizarras grandes. Las imágenes adjuntas
+se esperan y verifican antes de descargar; un recurso inaccesible hace fallar la
+exportación en lugar de generar un archivo incompleto. Se restauran la cámara y
+la selección tanto al terminar como ante un error.
+`tests/board-selection-export.browser.mjs` comprueba el menú sobre texto y espacios,
+los píxeles de una imagen fuera de pantalla, la exclusión de objetos superpuestos
+no seleccionados, la resolución de las partes SVG/PDF y la recuperación ante errores.
+
 Al pasar a otra pestaña se detienen las consultas periódicas de la interfaz y
 se aplazan los nuevos escaneos y sincronizaciones de fondo. Los cambios locales
 siguen guardándose y las transferencias ya iniciadas pueden terminar. Al volver,
