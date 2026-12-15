@@ -399,7 +399,7 @@ export class BoardCanvas {
     if (this.textTapEdit) {
       const at = this.textTapEdit;
       this.textTapEdit = null;
-      this.textLayer.editOrCreate(at, true); // edit with all text selected
+      this.textLayer.editOrCreate(at); // continue writing at the end of the existing text
     }
   };
   private resizeObserver: ResizeObserver | null = null;

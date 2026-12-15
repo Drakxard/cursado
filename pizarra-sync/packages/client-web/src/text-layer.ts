@@ -379,7 +379,7 @@ export class TextLayer {
   };
   /** The floating rich-text toolbar is shown only during an explicit edit. */
   private readonly bar: TextBar;
-  private barTimer = 0;
+  private editingBarDismissed = false;
   /** The box the toolbar is showing for in selection mode (no active editor), or null. */
   private barSelId: string | null = null;
   /** Reflect the toolbar's active states whenever the editor selection changes. */
@@ -2737,7 +2737,8 @@ export class TextLayer {
       this.positionBar();
     });
     editable.addEventListener("input", () => {
-      this.deferEditingBar(editable);
+      this.editingBarDismissed = true;
+      this.bar.hide();
       if (editable.textContent?.length) this.opts.onTextInput?.();
       if (this.edit) this.edit.branchRows = false;
       this.scheduleEditBroadcast(); this.updateBranchDraft();
@@ -2801,20 +2802,11 @@ export class TextLayer {
       document.execCommand('hiliteColor', false, settings.highlight || 'transparent');
     }
     this.barSelId = null; // editing takes over the bar from any selection-mode display
-    this.deferEditingBar(editable);
+    this.editingBarDismissed = false;
+    this.bar.show(editable, this.barState());
+    this.positionBar();
     document.addEventListener("selectionchange", this.onSelChange);
     this.broadcastEdit(); // announce the session so peers hide the stale copy / show it live
-  }
-
-  private deferEditingBar(editable: HTMLElement): void {
-    clearTimeout(this.barTimer);
-    this.bar.hide();
-    this.barTimer = window.setTimeout(() => {
-      this.barTimer = 0;
-      if (this.edit?.editable !== editable) return;
-      this.bar.show(editable, this.barState());
-      this.positionBar();
-    }, 5000);
   }
 
   private caretToEnd(el: HTMLElement): void {
@@ -5363,6 +5355,7 @@ export class TextLayer {
     const focus = offset(selection?.focusNode ?? null, selection?.focusOffset ?? 0);
     const { el, editable, ...session } = edit;
     const html = editable.innerHTML, scrollTop = editable.scrollTop, scrollLeft = editable.scrollLeft;
+    const barDismissed = this.editingBarDismissed;
     const previous = new Set(this.objects.keys());
     this.commit();
     const id = edit.id ? (this.objects.has(edit.id) ? edit.id : undefined) : [...this.objects.keys()].find(key => !previous.has(key) && this.objects.get(key)?.get('type') === 'text');
@@ -5388,12 +5381,14 @@ export class TextLayer {
       resumed.editable.focus({ preventScroll: true });
       window.getSelection()?.setBaseAndExtent(a, ao, f, fo);
       resumed.editable.scrollTop = scrollTop; resumed.editable.scrollLeft = scrollLeft;
+      if (barDismissed) {
+        this.editingBarDismissed = true;
+        this.bar.hide();
+      }
     };
   }
 
   commit(keepTool = false, cancelTool = false): void {
-    clearTimeout(this.barTimer);
-    this.barTimer = 0;
     const e = this.edit;
     if (!e) return;
     this.edit = null;
