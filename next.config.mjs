@@ -1,5 +1,6 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  ...(process.env.CURSADO_DESKTOP_BUILD === '1' ? { output: 'standalone', distDir: '.next-desktop' } : {}),
   skipTrailingSlashRedirect: true,
   experimental: {
     // Reuse compilation work from .next/cache on subsequent Vercel builds.
@@ -27,6 +28,9 @@ const nextConfig = {
     }
     return {
       beforeFiles: [
+        ...(process.env.CURSADO_DESKTOP_BUILD === '1' ? [
+          { source: '/api/:path*', destination: 'https://cursado.vercel.app/api/:path*' },
+        ] : []),
         { source: '/plantuml-renderer.html', destination: '/pizarra/plantuml.html' },
         { source: '/pizarra/api/:path*', destination: backend ? `${backend}/api/:path*` : '/api/pizarra-unavailable' },
         { source: '/pizarra/recognize/:path*', destination: backend ? `${backend}/recognize/:path*` : '/api/pizarra-unavailable' },
@@ -39,6 +43,9 @@ const nextConfig = {
   },
   async headers() {
     return [
+      ...(process.env.CURSADO_DESKTOP_BUILD === '1' ? [
+        { source: '/:path*', headers: [{ key: 'X-Cursado-Desktop', value: '1' }] },
+      ] : []),
       { source: '/native-web/current.json', headers: [{ key: 'Cache-Control', value: 'no-cache' }] },
       { source: '/native-web/releases/:path*', headers: [{ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }] },
       { source: '/pizarra/sw.js', headers: [{ key: 'Cache-Control', value: 'no-cache' }] },

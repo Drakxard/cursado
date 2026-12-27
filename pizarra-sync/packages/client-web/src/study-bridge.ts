@@ -329,7 +329,7 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
     }
     if (data.type === 'study-board:init') {
       notifyTheme()
-      if (provider.synced) void initialize(data)
+      if (provider.synced || !data.shared || data.draft) void initialize(data)
       else { const sync = (synced: boolean) => { if (synced) { provider.off('sync', sync); void initialize(data) } }; provider.on('sync', sync) }
     }
     if (data.type === 'study-board:close') {

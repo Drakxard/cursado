@@ -33,6 +33,46 @@ async function importantUiBundle() {
   })
 }
 
+test('topics move between rows and reorder while preserving their saved boards', { timeout: 60000 }, async t => {
+  const bundle = await importantUiBundle()
+  const browser = await chromium.launch({ channel: 'chrome', headless: true })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.route('https://topic-move.test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }))
+  await page.goto('https://topic-move.test/')
+  await page.clock.install({ time: new Date(2026, 10, 15, 12) })
+  await page.evaluate(() => {
+    window.seedTasks = [
+      { id: 'prob', text: 'Prob. y Est.', startDate: '2026-11-01', dueDate: '2026-12-20', url: '', topics: ['Temas'], topicBoardIds: ['prob-board'] },
+      { id: 'algebra', text: 'Algebra 2', startDate: '2026-11-01', dueDate: '2026-12-20', url: '', topics: ['A2'], topicBoardIds: ['algebra-board'] },
+    ]
+  })
+  const open = async () => {
+    await page.addScriptTag({ content: bundle.outputFiles[0].text })
+    await page.getByRole('heading', { name: 'Estudio', exact: true }).waitFor()
+    await page.keyboard.press('ArrowRight')
+  }
+  await open()
+  const target = page.getByRole('group', { name: 'Fila Prob. y Est.', exact: true })
+  const chip = page.locator('[data-topic-board-id="algebra-board"]')
+  await chip.dragTo(target)
+  await page.waitForFunction(() => {
+    const tasks = JSON.parse(window.saved).tasks
+    return tasks.find(task => task.id === 'prob').topicBoardIds.includes('algebra-board') && tasks.find(task => task.id === 'algebra').topics.length === 0
+  })
+  assert.equal(await target.locator('[data-topic-board-id="algebra-board"]').count(), 1)
+  await chip.locator('span').dragTo(page.locator('[data-topic-board-id="prob-board"]'))
+  await page.waitForFunction(() => JSON.parse(window.saved).tasks.find(task => task.id === 'prob').topicBoardIds[0] === 'algebra-board')
+  await page.reload()
+  await open()
+  await target.waitFor()
+  assert.deepEqual(await target.locator('[data-topic-board-id]').evaluateAll(elements => elements.map(element => element.dataset.topicBoardId)), ['algebra-board', 'prob-board'])
+  const saved = await page.evaluate(() => JSON.parse(window.saved).tasks)
+  assert.deepEqual(saved.find(task => task.id === 'prob').topics, ['A2', 'Temas'])
+  assert.deepEqual(saved.find(task => task.id === 'algebra').topicBoardIds, [])
+  assert.equal(await page.getByRole('alertdialog').count(), 0)
+})
+
 test('manual and automatic archives persist with original dates and topic boards', { timeout: 60000 }, async t => {
   const bundle = await importantUiBundle()
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
@@ -220,6 +260,7 @@ test('calendar day hold opens a compact name field, Enter marks the day and the 
   const page = await browser.newPage(), errors = []
   page.on('pageerror', error => errors.push(error.message))
   await page.route('https://marks.test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }))
+  await page.clock.install({ time: new Date(2026, 10, 15, 12) })
   const enter = async () => {
     await page.goto('https://marks.test/')
     await page.addStyleTag({ content: stylesheet.css + theme })
@@ -232,7 +273,6 @@ test('calendar day hold opens a compact name field, Enter marks the day and the 
     await page.locator('[data-calendar-date]').first().waitFor()
   }
   await enter()
-  await page.clock.install()
   const day = page.locator('[data-calendar-date]').nth(3), date = await day.getAttribute('data-calendar-date')
   const hold = async target => {
     const box = await target.boundingBox()

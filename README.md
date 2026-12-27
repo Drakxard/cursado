@@ -1,5 +1,10 @@
 # cursado
 
+Versión de Windows sin internet: `npm.cmd run build:desktop` genera
+`desktop-dist/Cursado.exe`, con la aplicación y su servidor local incluidos.
+Seleccionar la misma carpeta que en la web para compartir archivos.
+[Uso, funciones y compilación](docs/escritorio-sin-conexion.md).
+
 Estudio usa **Pizarra Sync**, con sus herramientas y sincronizaci?n existentes.
 El ?ltimo bot?n **+** permite agregar material, un enlace de YouTube o abrir
 **Biblioteca** directamente a mitad de pantalla con el mismo inicio de Estudio.

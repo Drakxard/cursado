@@ -276,6 +276,127 @@ test('mixed groups navigate with all four arrows and show only their outer frame
   await expect.poll(()=>frame.evaluate(()=>window.__komuboard.doc.getMap('objects').get('g-label').get('groupId')??null)).toBeNull()
 })
 
+test('selected strokes share one color change and undo while preserving marker style and mixed objects', { timeout: 90000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await fixture(context)
+  const page = await context.newPage(); await page.goto(origin + '/study-fixture?board=stroke-color'); await loaded(page)
+  const frame = engine(page)
+  await frame.evaluate(() => {
+    const { doc, canvas } = window.__komuboard, objects = doc.getMap('objects'), MapType = objects.constructor
+    doc.transact(() => {
+      for (const row of [
+        { id: 'line', type: 'stroke', points: [400, 350, 600, 350], color: '#111111', width: 4, opacity: 1, style: 'solid' },
+        { id: 'marker', type: 'stroke', points: [400, 400, 600, 400], color: '#88ff00', width: 20, opacity: .4, style: 'highlight' },
+        { id: 'locked', type: 'stroke', points: [400, 450, 600, 450], color: '#123456', width: 3, opacity: 1, style: 'dashed', locked: true },
+        { id: 'image', type: 'image', x: 750, y: 350, width: 100, height: 100, src: 'missing.png' },
+      ]) {
+        const map = new MapType()
+        for (const [key, value] of Object.entries({ ...row, authorId: 'test' })) map.set(key, value)
+        objects.set(row.id, map); doc.getArray('order').push([row.id])
+      }
+    })
+    canvas.selectById('line'); canvas.textLayer.selectText('marker', true); canvas.textLayer.selectText('image', true)
+    canvas.groupSelection(); canvas.textLayer.selectText('locked', true)
+  })
+  const snapshot = () => frame.evaluate(() => window.__komuboard.doc.getMap('objects').toJSON())
+  const before = await snapshot()
+  const input = frame.locator('.selection-actions input[data-act=stroke-color]')
+  await expect(input).toBeEnabled()
+  await input.fill('#ff3366'); await input.dispatchEvent('change')
+  const after = await snapshot()
+  assert.deepEqual(after.line, { ...before.line, color: '#ff3366' })
+  assert.deepEqual(after.marker, { ...before.marker, color: '#ff3366' })
+  assert.deepEqual(after.locked, before.locked)
+  assert.deepEqual(after.image, before.image)
+  await frame.locator('body').click({ position: { x: 1100, y: 200 } })
+  await frame.locator('body').press('Control+z')
+  assert.deepEqual(await snapshot(), before)
+  await frame.locator('body').press('Control+Shift+z')
+  assert.deepEqual(await snapshot(), after)
+  await frame.evaluate(() => window.__komuboard.canvas.selectById('image'))
+  // A single ungrouped image has no stroke-color control.
+  await frame.evaluate(() => { window.__komuboard.canvas.ungroupSelection(); window.__komuboard.canvas.selectById('image') })
+  await expect(input).toBeDisabled()
+})
+
+test('grouped image and highlighter keep their relative position during and after dragging', { timeout: 90000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await fixture(context)
+  const page = await context.newPage(); await page.goto(origin + '/study-fixture?board=marker-move'); await loaded(page)
+  const frame = engine(page)
+  await frame.evaluate(() => {
+    const { doc, canvas } = window.__komuboard, objects = doc.getMap('objects'), MapType = objects.constructor
+    doc.transact(() => {
+      for (const row of [
+        { id: 'image', type: 'image', x: 400, y: 350, width: 300, height: 180, src: 'missing.png' },
+        { id: 'marker', type: 'stroke', points: [430, 470, 650, 470], color: '#88ff00', width: 20, opacity: 1, style: 'highlight' },
+      ]) {
+        const map = new MapType()
+        for (const [key, value] of Object.entries({ ...row, authorId: 'test' })) map.set(key, value)
+        objects.set(row.id, map); doc.getArray('order').push([row.id])
+      }
+    })
+    canvas.selectById('image'); canvas.textLayer.selectText('marker', true); canvas.groupSelection()
+    canvas.selectById('image')
+  })
+  const image = frame.locator('.komu-image[data-id=image]'), marker = frame.locator('svg[data-id=marker]')
+  const before = await image.boundingBox(), inkBefore = await marker.boundingBox()
+  await page.mouse.move(before.x + 80, before.y + 50); await page.mouse.down()
+  await page.mouse.move(before.x + 180, before.y + 130, { steps: 8 })
+  // Document updates and camera changes can repaint the board during a drag.
+  await frame.evaluate(() => window.__komuboard.canvas.textLayer.render())
+  const during = await image.boundingBox(), inkDuring = await marker.boundingBox()
+  assert.ok(Math.abs((inkDuring.x - during.x) - (inkBefore.x - before.x)) < 1)
+  assert.ok(Math.abs((inkDuring.y - during.y) - (inkBefore.y - before.y)) < 1)
+  await page.mouse.up()
+  const geometry = await frame.evaluate(() => window.__komuboard.doc.getMap('objects').toJSON())
+  assert.equal(geometry.marker.points[0] - geometry.image.x, 30)
+  assert.equal(geometry.marker.points[1] - geometry.image.y, 120)
+  assert.equal(geometry.image.x, 500)
+  assert.equal(geometry.image.y, 430)
+  const after = await image.boundingBox(), inkAfter = await marker.boundingBox()
+  assert.ok(Math.abs((inkAfter.y - after.y) - (inkBefore.y - before.y)) < 1)
+})
+
+test('image rows avoid collisions after resizing and moving with their grouped annotations', { timeout: 90000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await fixture(context)
+  const page = await context.newPage(); await page.goto(origin + '/study-fixture?board=image-clearance'); await loaded(page)
+  const frame = engine(page)
+  await frame.evaluate(() => {
+    const { doc } = window.__komuboard, objects = doc.getMap('objects'), MapType = objects.constructor
+    doc.transact(() => {
+      for (const row of [
+        { id: 'root', type: 'text', x: 100, y: 200, runs: [{ text: 'Momentos' }], fontSize: 24, fontFamily: 'Arial', align: 'left', branchEnabled: true },
+        { id: 'image-a', type: 'image', x: 400, y: 200, width: 300, height: 100, src: 'missing.png', branchParent: 'root' },
+        { id: 'image-b', type: 'image', x: 400, y: 350, width: 300, height: 100, src: 'missing.png', branchParent: 'root', groupId: 'annotated' },
+        { id: 'marker', type: 'stroke', points: [430, 410, 650, 410], color: '#88ff00', width: 20, opacity: 1, style: 'highlight', groupId: 'annotated' },
+      ]) {
+        const map = new MapType()
+        for (const [key, value] of Object.entries({ ...row, authorId: 'test' })) map.set(key, value)
+        objects.set(row.id, map); doc.getArray('order').push([row.id])
+      }
+    }, 'fixture')
+    objects.get('image-a').set('height', 250)
+  })
+  const snapshot = () => frame.evaluate(() => window.__komuboard.doc.getMap('objects').toJSON())
+  await expect.poll(async () => (await snapshot())['image-b'].y).toBe(466)
+  let rows = await snapshot()
+  assert.equal(rows.marker.points[1] - rows['image-b'].y, 60)
+  // Moving an image into its sibling also resolves the overlap.
+  await frame.evaluate(() => {
+    const { canvas } = window.__komuboard
+    canvas.selectById('image-a'); canvas.textLayer.beginMove({ x: 400, y: 200 })
+    canvas.textLayer.moveTo({ x: 400, y: 430 }); canvas.textLayer.endMove()
+  })
+  await expect.poll(async () => {
+    const rows = await snapshot()
+    return rows['image-b'].y - rows['image-a'].y - rows['image-a'].height
+  }).toBeGreaterThanOrEqual(16)
+  rows = await snapshot()
+  assert.equal(rows.marker.points[1] - rows['image-b'].y, 60)
+})
+
 test('study controls group and center images, attach the group to a tree and keep dragging across the dock', { timeout: 90000 }, async t => {
   const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await fixture(context)

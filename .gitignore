@@ -30,3 +30,5 @@ visor-pdf-selector-img-main/
 Secuencial/
 
 /public/study-board/
+/.next-desktop/
+/desktop-dist/

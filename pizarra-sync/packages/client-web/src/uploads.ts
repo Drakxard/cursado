@@ -3,6 +3,7 @@
 // connection uses, so it works in dev (separate vite + worker origins) and prod alike.
 import { MAX_UPLOAD_BYTES, MAX_ATTACHMENT_BYTES, UPLOAD_IMAGE_TYPES, UPLOAD_IMAGE_EXT } from "@komuboard/shared";
 import { createUploadQueue } from './upload-queue';
+import { canStoreStudyAssets, localStudyUpload, saveStudyAsset, studyAssetUrl } from './study-local-assets';
 
 import { t } from "./i18n";
 
@@ -10,8 +11,18 @@ const WORKER_HOST = import.meta.env.VITE_WORKER_HOST ?? "127.0.0.1:8787";
 
 /** Resolve an image object's R2 key to the worker's serve URL (GET /img/:key). */
 export function imageSrcUrl(key: string): string {
-  return `${WORKER_HOST.includes("127.0.0.1") || WORKER_HOST.includes("localhost") ? location.protocol : "https:"}//${WORKER_HOST}/img/${key}`;
+  const local = studyAssetUrl(key);
+  if (local) return local;
+  const remote = `${WORKER_HOST.includes("127.0.0.1") || WORKER_HOST.includes("localhost") ? location.protocol : "https:"}//${WORKER_HOST}/img/${key}`;
+  // Keep a folder copy after the first online read. Failures leave the existing
+  // renderer's unavailable state and never reject an unhandled promise.
+  if (canStoreStudyAssets() && !caching.has(key)) {
+    caching.add(key);
+    void fetch(remote).then(async response => { if (response.ok) await saveStudyAsset(key, await response.blob()); }).catch(() => {}).finally(() => caching.delete(key));
+  }
+  return remote;
 }
+const caching = new Set<string>();
 
 const MAX_DIM = 2048; // downscale anything larger so phone photos don't bloat the board / R2
 const ACCEPTED = new Set<string>(UPLOAD_IMAGE_TYPES); // the shared worker+client allow-list
@@ -100,6 +111,12 @@ export async function uploadImage(file: File, options: { reuseExisting?: boolean
     throw new UploadError(t("toast.imageTooLarge"));
   }
 
+  if (canStoreStudyAssets() && (import.meta.env.VITE_CURSADO_DESKTOP === '1' || navigator.onLine === false)) {
+    const extension = UPLOAD_IMAGE_EXT[contentType];
+    if (!extension) throw new UploadError(t('toast.imageTypeUnsupported'));
+    return { key: await localStudyUpload(blob, extension), width, height };
+  }
+
   if (options.reuseExisting) {
     const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
     const hash = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
@@ -124,6 +141,7 @@ export async function uploadImage(file: File, options: { reuseExisting?: boolean
     : `${t("toast.uploadFailed")} (HTTP ${res.status})`, res.status, res.status === 429 || res.status >= 500);
   const { key } = (await res.json()) as { key?: string };
   if (!key) throw new UploadError(t("toast.uploadFailed"));
+  if (canStoreStudyAssets()) await saveStudyAsset(key, blob);
   return { key, width, height };
 }
 
@@ -131,11 +149,13 @@ export async function uploadImage(file: File, options: { reuseExisting?: boolean
 /** Store arbitrary bytes without image decoding or re-encoding. */
 export async function uploadAttachment(file: Blob, onWait?: (ms: number) => void): Promise<string> {
   if (file.size > MAX_ATTACHMENT_BYTES) throw new UploadError('El archivo supera 25 MB.')
+  if (canStoreStudyAssets() && (import.meta.env.VITE_CURSADO_DESKTOP === '1' || navigator.onLine === false)) return localStudyUpload(file, 'file');
   const response = await queuedUpload(uploadUrl(), {
     method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
   }, onWait)
   if (!response.ok) throw new UploadError(`No se pudo subir el archivo (HTTP ${response.status}).`, response.status, response.status === 429 || response.status >= 500)
   const { key } = await response.json() as { key?: string }
   if (!key || !/^[a-f0-9]{64}\.file$/.test(key)) throw new UploadError('Respuesta de archivo inválida.')
+  if (canStoreStudyAssets()) await saveStudyAsset(key, file);
   return key
 }

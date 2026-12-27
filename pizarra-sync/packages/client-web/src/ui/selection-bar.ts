@@ -17,6 +17,7 @@ export interface SelectionBarOpts {
   onGroup: () => void;
   onUngroup: () => void;
   onCenter: (axis: "x" | "y") => void;
+  onStrokeColor: (color: string) => void;
   onLock: () => void;
   onDelete: () => void;
 }
@@ -32,6 +33,7 @@ export interface SelectionBarState {
   canUngroup: boolean;
   /** The selection overlaps another object → show Bring-to-front / Send-to-back. */
   canReorder: boolean;
+  strokeColor?: string;
 }
 
 export interface SelectionBar {
@@ -48,6 +50,19 @@ export function createSelectionBar(opts: SelectionBarOpts): SelectionBar {
   bar.setAttribute("data-i18n-aria", "selection.barLabel");
   const row = document.createElement("div");
   row.className = "sa-row";
+  const colorControl = document.createElement("label");
+  colorControl.className = "sa-btn";
+  colorControl.style.position = "relative";
+  colorControl.title = "Color de los trazos seleccionados";
+  const swatch = document.createElement("span");
+  Object.assign(swatch.style, { width: "20px", height: "20px", borderRadius: "50%", border: "2px solid var(--border)" });
+  const colorInput = document.createElement("input");
+  colorInput.type = "color";
+  colorInput.dataset.act = "stroke-color";
+  colorInput.setAttribute("aria-label", colorControl.title);
+  Object.assign(colorInput.style, { position: "absolute", inset: "0", width: "100%", height: "100%", opacity: "0", cursor: "pointer" });
+  colorInput.addEventListener("change", () => opts.onStrokeColor(colorInput.value));
+  colorControl.append(swatch, colorInput);
 
   const make = (act: string, key: string, svg: string, onClick: () => void): HTMLButtonElement => {
     const b = document.createElement("button");
@@ -85,6 +100,7 @@ export function createSelectionBar(opts: SelectionBarOpts): SelectionBar {
   deleteBtn.classList.add("sa-danger");
 
   row.append(
+    colorControl,
     make("duplicate", "common.duplicate", icon("copy", "sa-ico"), opts.onDuplicate),
     make("rotate", "selection.rotate", icon("rotate", "sa-ico"), opts.onRotate),
     frontBtn,
@@ -104,6 +120,11 @@ export function createSelectionBar(opts: SelectionBarOpts): SelectionBar {
     update(state: SelectionBarState): void {
       const wasHidden = bar.classList.contains("hidden");
       bar.classList.toggle("hidden", !state.visible);
+      colorControl.hidden = state.strokeColor === undefined;
+      colorControl.style.display = state.strokeColor === undefined ? "none" : "";
+      colorInput.disabled = state.strokeColor === undefined;
+      if (state.strokeColor && /^#[0-9a-f]{6}$/i.test(state.strokeColor)) colorInput.value = state.strokeColor;
+      swatch.style.background = state.strokeColor ?? "transparent";
       bar.dataset.multi = String(state.canGroup || state.canUngroup);
       for (const button of centerButtons) button.hidden = !(state.canGroup || state.canUngroup) || state.locked;
       if (state.visible && wasHidden) bar.classList.remove("collapsed"); // a fresh selection re-expands

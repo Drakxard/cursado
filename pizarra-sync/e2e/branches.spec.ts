@@ -1796,7 +1796,7 @@ test("manual sibling placement keeps the exact drop and new rows ignore distant 
   } finally { await a.close(); }
 });
 
-test("tall image and wide exercise keep manual overlaps and the block follows their full height across zoom", async ({ browser }, testInfo) => {
+test("tall image clears its neighboring exercise and the block follows their full height across zoom", async ({ browser }, testInfo) => {
   const a = await connectPeer(browser, uniqueRoom("branch-tall-image"), { viewport: { width: 2200, height: 1800 } });
   try {
     await a.page.route("**/img/missing.png", route => route.fulfill({
@@ -1815,8 +1815,8 @@ test("tall image and wide exercise keep manual overlaps and the block follows th
     await toggle(a.page).click();
     await toggle(a.page).click();
     expect((await objJSON(a.page, "table"))?.y).toBe(100);
-    expect((await objJSON(a.page, "exercise"))?.y).toBe(300);
-    expect((await objJSON(a.page, "detail"))?.y).toBe(300);
+    expect((await objJSON(a.page, "exercise"))?.y).toBe(916);
+    expect((await objJSON(a.page, "detail"))?.y).toBe(916);
     const geometry = await Promise.all(["table", "exercise", "detail"].map(id => objJSON(a.page, id)));
     for (const scale of [1, .6, 1.4]) {
       await a.page.evaluate(scale => {
@@ -1830,7 +1830,7 @@ test("tall image and wide exercise keep manual overlaps and the block follows th
         .toBeCloseTo(800 * scale, 0);
       const table = (await a.page.locator('.komu-image[data-id="table"]').boundingBox())!;
       const exercise = (await a.page.locator('.komu-text[data-id="exercise"]').boundingBox())!;
-      expect(exercise.y - table.y).toBeCloseTo(200 * scale, 0);
+      expect(exercise.y - table.y).toBeCloseTo(816 * scale, 0);
       const edge = await a.page.locator('[data-branch-edge="root"]').evaluate(el => {
         const values = el.getAttribute("d")!.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
         const svg = (el as SVGPathElement).ownerSVGElement!.getBoundingClientRect();
@@ -1843,14 +1843,14 @@ test("tall image and wide exercise keep manual overlaps and the block follows th
       expect(await Promise.all(["table", "exercise", "detail"].map(id => objJSON(a.page, id)))).toEqual(geometry);
     }
     await a.page.screenshot({ path: testInfo.outputPath("tall-image-block.png") });
-    // Growing an image leaves all surrounding content where the user placed it.
+    // Growing an image clears its sibling's whole subtree in the same undo step.
     await a.page.evaluate(() => (window as any).__komuboard.doc.getMap("objects").get("table").set("height", 1000));
-    expect((await objJSON(a.page, "exercise"))?.y).toBe(300);
-    expect((await objJSON(a.page, "detail"))?.y).toBe(300);
+    expect((await objJSON(a.page, "exercise"))?.y).toBe(1116);
+    expect((await objJSON(a.page, "detail"))?.y).toBe(1116);
     await a.page.keyboard.press("Control+z");
     expect(await Promise.all(["table", "exercise", "detail"].map(id => objJSON(a.page, id)))).toEqual(geometry);
     await a.page.keyboard.press("Control+Shift+z");
-    expect((await objJSON(a.page, "exercise"))?.y).toBe(300);
+    expect((await objJSON(a.page, "exercise"))?.y).toBe(1116);
   } finally { await a.close(); }
 });
 

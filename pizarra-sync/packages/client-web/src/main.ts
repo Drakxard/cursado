@@ -132,7 +132,10 @@ if (!room) {
 }
 const host = import.meta.env.VITE_WORKER_HOST ?? "127.0.0.1:8787";
 const serverUrl = `${host.includes("127.0.0.1") || host.includes("localhost") ? location.protocol : "https:"}//${host}`;
-try {
+const desktopOffline = import.meta.env.VITE_CURSADO_DESKTOP === '1';
+// Estudio already stores an exact room UUID in the selected folder. Opening
+// that local document must not depend on resolving a room name on the worker.
+if (!desktopOffline && !(embeddedStudy && /^study-[a-f0-9-]{36}$/.test(room))) try {
   const direct =
     !!initialUrl.searchParams.get("room") ||
     initialUrl.pathname.split("/").filter(Boolean).length > 1 ||
@@ -152,6 +155,7 @@ try {
   }
   throw error;
 }
+await import('./study-local-assets').then(module => module.initializeStudyAssets());
 const store = createAppStore(room);
 
 let ydoc = new Y.Doc();
@@ -486,6 +490,7 @@ const selectionBar = createSelectionBar({
   onGroup: () => canvas.groupSelection(),
   onUngroup: () => canvas.ungroupSelection(),
   onCenter: axis => canvas.centerSelection(axis),
+  onStrokeColor: color => canvas.colorSelectedStrokes(color),
   onLock: () => canvas.toggleSelectionLock(),
   onDelete: () => canvas.deleteSelection(),
 });
@@ -499,6 +504,7 @@ function updateSelectionBar(): void {
     canGroup: !!meta && meta.count >= 2 && !meta.grouped,
     canUngroup: meta?.grouped ?? false,
     canReorder: meta?.overlapping ?? false,
+    strokeColor: meta?.strokeColor,
   });
 }
 const onPageSelection = (count: number) => {

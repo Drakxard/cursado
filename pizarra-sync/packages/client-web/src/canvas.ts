@@ -2381,7 +2381,7 @@ export class BoardCanvas {
   /** Summary of the current selection for the mobile action bar: count, whether it's all-locked (lock
    *  toggle label), whether it forms one group (Group vs Ungroup), and whether it overlaps any other
    *  object (so Bring-to-front / Send-to-back are worth offering). */
-  selectionMeta(): { count: number; locked: boolean; grouped: boolean; overlapping: boolean; imageSrc?: string } {
+  selectionMeta(): { count: number; locked: boolean; grouped: boolean; overlapping: boolean; imageSrc?: string; strokeColor?: string } {
     const ids = this.selectionIds();
     const locked =
       ids.length > 0 && ids.every((id) => this.objects.get(id)?.get("locked") === true);
@@ -2395,7 +2395,21 @@ export class BoardCanvas {
       ? typeof fullSrc === "string" && fullSrc ? fullSrc
         : typeof image.get("src") === "string" ? image.get("src") as string : undefined
       : undefined;
-    return { count: ids.length, locked, grouped, overlapping: this.selectionOverlapsOthers(ids), imageSrc };
+    const stroke = ids.map(id => this.objects.get(id)).find(map => map?.get("type") === "stroke" && map.get("locked") !== true);
+    const strokeColor = stroke ? String(stroke.get("color")) : undefined;
+    return { count: ids.length, locked, grouped, overlapping: this.selectionOverlapsOthers(ids), imageSrc, strokeColor };
+  }
+
+  /** Recolor the selected ink together, preserving geometry, marker style and other objects. */
+  colorSelectedStrokes(color: string): void {
+    if (!/^#[0-9a-f]{6}$/i.test(color)) return;
+    const strokes = this.selectionIds().map(id => this.objects.get(id)).filter(map =>
+      map?.get("type") === "stroke" && map.get("locked") !== true && map.get("color") !== color);
+    if (!strokes.length) return;
+    this.undoManager.stopCapturing();
+    this.opts.doc.transact(() => { for (const stroke of strokes) stroke!.set("color", color); });
+    this.undoManager.stopCapturing();
+    this.reattachTransformer();
   }
 
   /** Whether any selected object's world AABB intersects a *non-selected* object's — i.e. restacking

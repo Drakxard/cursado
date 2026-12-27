@@ -2,7 +2,7 @@
 
 import { isNativeReadOnly } from '@/lib/native-workspace'
 
-import { useState, useEffect, useMemo, useRef, useCallback, type ReactNode } from "react"
+import { useState, useEffect, useMemo, useRef, useCallback, type ReactNode, type DragEvent } from "react"
 import { Button } from "@/components/progress-original/button"
 import { Input } from "@/components/progress-original/input"
 import { CalendarDays, ChevronLeft, ChevronRight, Flame, Sun, TreePine, X, Plus, ChartNoAxesGantt } from "lucide-react"
@@ -12,12 +12,24 @@ import { setStudyBoardRouteHint } from '@/lib/study-location'
 import { getWeekNumberForDate } from '@/lib/subject-utils'
 import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog"
 
-function HoldableTaskRow({ children, label, onHold }: { children: ReactNode; label: string; onHold: () => void }) {
+const TOPIC_DRAG_TYPE = "application/x-cursado-important-topic"
+
+function HoldableTaskRow({ children, label, onHold, onTopicDrop }: { children: ReactNode; label: string; onHold: () => void; onTopicDrop: (event: DragEvent<HTMLDivElement>) => void }) {
+  const [dragOver, setDragOver] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const origin = useRef({ x: 0, y: 0 })
   const cancel = () => { if (timer.current !== null) clearTimeout(timer.current); timer.current = null }
   useEffect(() => cancel, [])
-  return <div className="relative overflow-hidden bg-card border rounded-lg shadow-sm" role="group" aria-label={`Fila ${label}`} tabIndex={0}
+  return <div className={`relative overflow-hidden bg-card border rounded-lg shadow-sm ${dragOver ? "ring-2 ring-green-500" : ""}`} role="group" aria-label={`Fila ${label}`} tabIndex={0}
+    onDragOver={event => {
+      if (isNativeReadOnly() || !event.dataTransfer.types.includes(TOPIC_DRAG_TYPE)) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = "move"
+      cancel()
+      setDragOver(true)
+    }}
+    onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false) }}
+    onDrop={event => { setDragOver(false); onTopicDrop(event) }}
     onMouseLeave={cancel}
     onPointerDown={event => {
       if (isNativeReadOnly()) return
@@ -91,7 +103,7 @@ function CalendarGestures({ children, onMonthChange }: { children: ReactNode; on
   >{children}</div>
 }
 
-function TopicChip({ topic, boardId, onRemove, onOpen }: { topic: string; boardId?:string; onRemove: () => void; onOpen: () => void }) {
+function TopicChip({ topic, taskId, boardId, onRemove, onOpen }: { topic: string; taskId: string; boardId?:string; onRemove: () => void; onOpen: () => void }) {
   const held = useRef(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const origin = useRef({ x: 0, y: 0 })
@@ -102,7 +114,18 @@ function TopicChip({ topic, boardId, onRemove, onOpen }: { topic: string; boardI
   useEffect(() => cancel, [])
   return <button
     type="button"
-    title="Abrir pizarra · Mantené presionado para borrar"
+    draggable={Boolean(boardId) && !isNativeReadOnly()}
+    data-topic-board-id={boardId}
+    onDragStart={event => {
+      if (isNativeReadOnly() || !boardId) { event.preventDefault(); return }
+      cancel()
+      held.current = true
+      event.stopPropagation()
+      event.dataTransfer.effectAllowed = "copyMove"
+      event.dataTransfer.setData(TOPIC_DRAG_TYPE, JSON.stringify({ taskId, boardId }))
+      event.dataTransfer.setData("application/x-cursado-board-link", JSON.stringify({ boardId: `local:important-${boardId}`, name: topic }))
+    }}
+    title="Abrir pizarra · Arrastrá para mover a otra fila · Mantené presionado para borrar"
     aria-label={`Tema ${topic}. Abrir pizarra. Mantener presionado para borrar`}
     className="flex min-h-[4.5rem] min-w-0 items-center justify-center break-words rounded-[1.25rem] bg-green-500 px-4 py-3 text-center text-[1.75rem] leading-tight text-white cursor-pointer select-none touch-pan-y transition-colors hover:bg-green-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     data-row-activation-stop="true"
@@ -141,7 +164,7 @@ function TopicChip({ topic, boardId, onRemove, onOpen }: { topic: string; boardI
       }
     }}
     onBlur={cancel}
-  >{boardId&&<span draggable={!isNativeReadOnly()} title="Arrastrar acceso a esta pizarra" aria-label={`Arrastrar pizarra ${topic}`} className="mr-2 cursor-grab" onPointerDown={event=>event.stopPropagation()} onClick={event=>event.stopPropagation()} onDragStart={event=>{cancel();held.current=true;event.stopPropagation();event.dataTransfer.effectAllowed='copy';event.dataTransfer.setData('application/x-cursado-board-link',JSON.stringify({boardId:`local:important-${boardId}`,name:topic}))}}>▧</span>}{topic}</button>
+  >{boardId&&<span draggable={!isNativeReadOnly()} title="Arrastrar acceso a esta pizarra" aria-label={`Arrastrar pizarra ${topic}`} className="mr-2 cursor-grab" onPointerDown={event=>event.stopPropagation()} onClick={event=>event.stopPropagation()}>▧</span>}{topic}</button>
 }
 
 const parseDateInput = (input?: string): Date | null => {
@@ -396,6 +419,37 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
     if (topic.trim()) setTables(prev => [{ ...prev[0], tasks: prev[0].tasks.map(task => task.id === id ? { ...task, topics: [...(task.topics ?? []), topic.trim()], topicBoardIds: [...(task.topicBoardIds ?? []), crypto.randomUUID()] } : task) }])
   }
   const removeTopic = (id: string, index: number) => setTables(prev => [{ ...prev[0], tasks: prev[0].tasks.map(task => task.id === id ? { ...task, topics: (task.topics ?? []).filter((_, i) => i !== index), topicBoardIds: (task.topicBoardIds ?? []).filter((_, i) => i !== index) } : task) }])
+  const dropTopic = (event: DragEvent<HTMLDivElement>, targetTaskId: string) => {
+    if (isNativeReadOnly() || !event.dataTransfer.types.includes(TOPIC_DRAG_TYPE)) return
+    event.preventDefault()
+    event.stopPropagation()
+    let source: { taskId: string; boardId: string }
+    try { source = JSON.parse(event.dataTransfer.getData(TOPIC_DRAG_TYPE)) } catch { return }
+    if (!source || typeof source.taskId !== "string" || typeof source.boardId !== "string") return
+    const beforeBoardId = (event.target as Element).closest<HTMLElement>("[data-topic-board-id]")?.dataset.topicBoardId
+    setTables(previous => {
+      const tasks = previous[0].tasks
+      const from = tasks.find(task => task.id === source.taskId)
+      const to = tasks.find(task => task.id === targetTaskId)
+      const index = from?.topicBoardIds?.indexOf(source.boardId) ?? -1
+      if (!from || !to || index < 0 || !from.topics || beforeBoardId === source.boardId) return previous
+      const topic = from.topics[index]
+      const updated = tasks.map(task => {
+        if (task.id !== from.id && task.id !== to.id) return task
+        const topics = [...(task.topics ?? [])]
+        const ids = [...(task.topicBoardIds ?? [])]
+        if (task.id === from.id) { topics.splice(index, 1); ids.splice(index, 1) }
+        if (task.id === to.id) {
+          const before = beforeBoardId ? ids.indexOf(beforeBoardId) : -1
+          const position = before < 0 ? ids.length : before
+          topics.splice(position, 0, topic)
+          ids.splice(position, 0, source.boardId)
+        }
+        return { ...task, topics, topicBoardIds: ids }
+      })
+      return [{ ...previous[0], tasks: updated }]
+    })
+  }
   const handleCalendarDateSelection = async (date: Date) => {
     if (!calendarSelection) return
     const task = tables[0].tasks.find(task => task.id === calendarSelection.taskId)
@@ -878,6 +932,7 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
             const { icon: IconComponent, bgColor, iconColor } = getIconAndColor(daysRemaining)
             return (
               <HoldableTaskRow
+                onTopicDrop={event => dropTopic(event, task.id)}
                 key={task.id}
                 label={task.text || "Sin nombre"}
                 onHold={() => setDeleteTarget({ kind: "task", taskId: task.id, label: task.text })}
@@ -1007,7 +1062,7 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
                   </div>
                   <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3">
                   {(task.topics || []).map((topic, index) => (
-                    <TopicChip key={task.topicBoardIds?.[index] ?? index} topic={topic} boardId={task.topicBoardIds?.[index]} onRemove={() => setDeleteTarget({ kind: "topic", taskId: task.id, boardId: task.topicBoardIds?.[index] ?? "", label: topic })} onOpen={() => {
+                    <TopicChip key={task.topicBoardIds?.[index] ?? index} topic={topic} taskId={task.id} boardId={task.topicBoardIds?.[index]} onRemove={() => setDeleteTarget({ kind: "topic", taskId: task.id, boardId: task.topicBoardIds?.[index] ?? "", label: topic })} onOpen={() => {
                       const boardId = task.topicBoardIds?.[index]
                       if (boardId) {
                         const due = parseDateInput(task.dueDate) ?? new Date()

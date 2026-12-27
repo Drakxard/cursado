@@ -526,8 +526,8 @@ export class TextLayer {
     window.addEventListener('pointerup', this.onLinkUp, true);
     window.addEventListener('pointercancel', this.onLinkUp, true);
     this.observer = (events, transaction): void => {
-      // Only the author of a structural/content change may resolve its collisions.
-      // Rendering, remote updates, undo and manual movement never write layout transactions.
+      // Only the author of a structural/content change or an image move resolves collisions.
+      // Rendering, remote updates and undo never write layout transactions.
       const changed = new Set<string>(), attached = new Set<string>(), expanded = new Set<string>(), collapsed = new Set<string>();
       const previous = new Map<string, { width: number; height: number }>();
       if (transaction.local && transaction.origin === null && !this.arrangingBranches) {
@@ -542,6 +542,7 @@ export class TextLayer {
           }
           const id = String(event.path[0]), map = this.objects.get(id);
           if (!map) continue;
+          if (map.get("type") === "image" && ["x", "y"].some(key => event.changes.keys.has(key))) changed.add(id);
           if (event.changes.keys.has("branchParent") && map.get("branchParent")) {
             changed.add(id); attached.add(id);
           }
@@ -794,10 +795,14 @@ export class TextLayer {
     };
     const place = (parent: string): void => {
       if (!this.branches.isVisible(parent) || index.collapsed.has(parent)) return;
-      // Only subbranches participate in automatic spacing. Individual contents
-      // keep their placement, including overlaps and proximity to their label.
+      // An image (including an annotated group) occupies a row even without
+      // child branches. Ink inside that group remains part of the same contour.
+      const hasImage = (id: string): boolean => (index.groupMembers.get(id) ?? [id])
+        .some(member => this.readObj(member)?.type === "image");
+      // Opening a saved board preserves its placements; image clearance follows local edits.
       const rows = [...(index.children.get(parent) ?? [])].filter(id =>
-        this.branches.isVisible(id) && !index.spatial.has(id) && (index.children.get(id)?.length ?? 0) > 0);
+        this.branches.isVisible(id) && ((origin !== BRANCH_REPAIR_ORIGIN && hasImage(id)) ||
+          (!index.spatial.has(id) && (index.children.get(id)?.length ?? 0) > 0)));
       for (const child of rows) if (affected.has(child)) place(child);
       // A locked branch anchors its whole subtree. Move the changed branch around it instead.
       const locked = rows.filter(id => !movable(id)).flatMap(contour);
@@ -1546,7 +1551,8 @@ export class TextLayer {
     const cam = this.opts.camera();
     el.style.left = `${bbox.x * cam.scale + cam.x}px`;
     el.style.top = `${bbox.y * cam.scale + cam.y}px`;
-    el.style.transform = `scale(${cam.scale})`;
+    const offset = el.dataset.id ? this.moveOffset(el.dataset.id) : { dx: 0, dy: 0 };
+    el.style.transform = `translate(${offset.dx * cam.scale}px, ${offset.dy * cam.scale}px) scale(${cam.scale})`;
     this.syncInkLockBadge(el, bbox, cam);
   }
 
