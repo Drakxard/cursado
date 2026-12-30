@@ -1,6 +1,6 @@
 import { BranchLayer, type BranchRect } from './branch-layer';
 import { paintStudy } from "./study-render";
-import { chooseCalendarDuration, commitCalendarDrop, calendarNotice, paintCalendar } from './study-calendar';
+import { chooseCalendarDuration, commitCalendarDrop, calendarNotice, paintCalendar, synchronizeCalendarTextBlocks, reflowCalendarTextBlocks, calendarTextVisible } from './study-calendar';
 import { localCalendarDate } from '../../../../lib/study-calendar';
 import { studyPdfRuns } from './study-pdf-link';
 import { readToolSettings, saveToolSettings } from './tool-settings';
@@ -519,7 +519,11 @@ export class TextLayer {
     let calendarDay = localCalendarDate();
     this.calendarTimer = window.setInterval(() => {
       const today = localCalendarDate();
-      if (today !== calendarDay) { calendarDay = today; this.render(); this.refreshSelectionChrome(); }
+      if (today !== calendarDay) {
+        calendarDay = today;
+        this.opts.doc.transact(() => reflowCalendarTextBlocks(this.opts.doc), 'calendar-clock');
+        this.render(); this.refreshSelectionChrome();
+      }
     }, 30000);
     this.branches = new BranchLayer({
       doc: opts.doc, root: this.root, camera: opts.camera,
@@ -537,6 +541,7 @@ export class TextLayer {
     window.addEventListener('pointerup', this.onLinkUp, true);
     window.addEventListener('pointercancel', this.onLinkUp, true);
     this.observer = (events, transaction): void => {
+      if (transaction.local && transaction.origin === null) synchronizeCalendarTextBlocks(this.opts.doc, events, BRANCH_LAYOUT_ORIGIN);
       // Only the author of a structural/content change or an image move resolves collisions.
       // Rendering, remote updates and undo never write layout transactions.
       const changed = new Set<string>(), attached = new Set<string>(), expanded = new Set<string>(), collapsed = new Set<string>();
@@ -877,7 +882,8 @@ export class TextLayer {
     ) this.commit();
     let selectionChanged = false;
     for (const id of this.selected) {
-      if (!this.branches.isVisible(id) || !this.objects.has(id)) {
+      const selectedObject = this.readObj(id);
+      if (!this.branches.isVisible(id) || !selectedObject || !calendarTextVisible(this.opts.doc, selectedObject)) {
         this.selected.delete(id);
         selectionChanged = true;
       }
@@ -1071,6 +1077,7 @@ export class TextLayer {
     obj: BoardObject,
     cull: { x0: number; y0: number; x1: number; y1: number } | null,
   ): boolean {
+    if (!calendarTextVisible(this.opts.doc, obj)) return false;
     if (!this.branches.isVisible(id)) return false;
     if (!cull || this.isExempt(id)) return true;
     const r = this.cullAABB(id, obj);
@@ -2538,7 +2545,7 @@ export class TextLayer {
     this.finishCameraMotion();
     const m = this.objects.get(id);
     const obj = m ? readObject(m) : null;
-    if (obj?.type !== "text" || obj.locked || (obj.study && !['pdf', 'file', 'board'].includes(obj.study.kind))) return;
+    if (obj?.type !== "text" || obj.locked || (obj.study && !['pdf', 'file', 'board', 'calendar-task'].includes(obj.study.kind))) return;
     const session: Omit<EditSession, "el" | "editable"> = {
       id,
       x: obj.x,
@@ -3087,7 +3094,7 @@ export class TextLayer {
     if (this.edit) return;
     const id = this.selected.size === 1 ? [...this.selected][0] : undefined;
     const obj = id ? this.boxObj(id) : null;
-    if (id && obj?.shape && !obj.study && !obj.locked && !this.remoteEditIds.has(id) &&
+    if (id && obj?.shape && (!obj.study || obj.study.kind === 'calendar-task') && !obj.locked && !this.remoteEditIds.has(id) &&
         !this.moveState && !this.resizing && !this.rotating && !this.groupSelected &&
         this.opts.canOpenLink?.() !== false && this.els.has(id)) {
       this.barSelId = id;
@@ -3179,6 +3186,8 @@ export class TextLayer {
    *  object selects its whole group; toggling a member off removes the whole group. */
   selectText(id: string, additive = false): void {
     if (!this.branches.isVisible(id)) return;
+    const object = this.readObj(id);
+    if (object && !calendarTextVisible(this.opts.doc, object)) return;
     this.branches.clearEdge();
     if (!additive) this.selected.clear();
     const group = expandGroups(this.opts.doc, [id]);
@@ -3306,6 +3315,8 @@ export class TextLayer {
     const out = new Set<string>();
     if (!hosts.size) return out;
     this.objects.forEach((m, id) => {
+      const study = m.get('study') as TextObject['study'];
+      if (study?.kind === 'calendar-task' && hosts.has(study.calendarId) && !hosts.has(id)) { out.add(id); return; }
       if (hosts.has(id) || m.get("type") !== "stamp") return;
       const att = m.get("attachedTo");
       if (typeof att === "string" && hosts.has(att)) out.add(id);
@@ -3449,11 +3460,11 @@ export class TextLayer {
       // A stamp stuck to a dragged host glides with it (effectiveGeom folds in the host's offset).
       const m = this.objects.get(id);
       const obj = m ? readObject(m) : null;
-      if (obj?.type !== "stamp") continue;
+      if (obj?.type !== "stamp" && !(obj?.type === 'text' && obj.study?.kind === 'calendar-task')) continue;
       const el = this.els.get(id);
       if (!el) continue;
       const g = this.effectiveGeom(id, obj);
-      this.layout(el, g.x, g.y, g.width, g.fontSize, "", "left", g.height);
+      this.layout(el, g.x, g.y, g.width, g.fontSize, obj.type === 'text' ? obj.fontFamily : '', obj.type === 'text' ? obj.align : 'left', g.height);
       this.applyRotation(el, g.rotation);
     }
     this.updateResizeChrome(); // keep the handles glued to the box while it moves

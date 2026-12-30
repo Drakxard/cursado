@@ -457,6 +457,13 @@ export function cloneObject(
     };
   }
   if (obj.type === "text") {
+    // A copied task is an independent text box; a copied calendar gets its own task objects.
+    if (obj.study?.kind === 'calendar-task') delete obj.study;
+    else if (obj.study?.kind === 'calendar' && obj.study.calendar) obj.study = {
+      ...obj.study, calendar: { ...obj.study.calendar, tasks: obj.study.calendar.tasks.map((task: Record<string, unknown>) => {
+        const { blockIds: _blocks, ...copy } = task; return copy;
+      }) },
+    };
     return {
       ...obj,
       id,
@@ -1133,7 +1140,7 @@ function readText(m: Y.Map<unknown>): TextObject | null {
   if (borderStyle === "solid" || borderStyle === "dashed" || borderStyle === "none")
     text.borderStyle = borderStyle;
   const study = m.get("study");
-  if (study && typeof study === "object" && ["file", "pdf", "board", "shortcut", "important", "review", "youtube", "table", "legacy", "calendar"].includes(String((study as {kind?:unknown}).kind))) text.study = study as NonNullable<TextObject["study"]>;
+  if (study && typeof study === "object" && ["file", "pdf", "board", "shortcut", "important", "review", "youtube", "table", "legacy", "calendar", "calendar-task"].includes(String((study as {kind?:unknown}).kind))) text.study = study as NonNullable<TextObject["study"]>;
   return text;
 }
 

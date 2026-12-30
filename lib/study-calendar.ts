@@ -1,5 +1,10 @@
 export type CalendarDuration = 1 | 2 | 3
-export type CalendarTask = { id: string; title: string; startDate: string; duration: CalendarDuration; color: string }
+export type CalendarTask = {
+  id: string; title: string; startDate: string; duration: CalendarDuration; color: string
+  /** Native text objects, one per weekly segment. Absent on older calendars. */
+  blockIds?: string[]
+  fontSize?: number; fontFamily?: string; bold?: boolean; italic?: boolean; minimumHeight?: number
+}
 export type StudyCalendar = {
   startDate: string
   endDate: string

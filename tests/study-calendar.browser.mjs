@@ -11,7 +11,7 @@ test('calendar preview, drag distribution, undo, persistence, sync and uniform l
       import { Awareness } from './pizarra-sync/packages/client-web/node_modules/y-protocols/awareness';
       import { addObject, objectsMap, orderArray } from './pizarra-sync/packages/shared/src/schema';
       import { TextLayer } from './pizarra-sync/packages/client-web/src/text-layer';
-      import { showCalendarCreator, commitCalendarDrop } from './pizarra-sync/packages/client-web/src/study-calendar';
+      import { showCalendarCreator, commitCalendarDrop, ensureCalendarTextBlocks, reflowCalendarTextBlocks } from './pizarra-sync/packages/client-web/src/study-calendar';
       import { newStudyCalendar } from './lib/study-calendar';
       const doc = new Y.Doc(); window.doc = doc;
       const awareness = new Awareness(doc);
@@ -48,6 +48,17 @@ test('calendar preview, drag distribution, undo, persistence, sync and uniform l
         const item = objectsMap(peer).get('calendar');
         const study = item.get('study'); item.set('study', {...study,calendar:{...study.calendar,weekdayColors:['#123456',...study.calendar.weekdayColors.slice(1)]}});
         Y.applyUpdate(doc,Y.encodeStateAsUpdate(peer)); peer.destroy();
+      };
+      window.upgradeLegacy = () => {
+        doc.transact(() => {
+          const map = objectsMap(doc).get('calendar'), study = map.get('study');
+          for (const [id, block] of [...objectsMap(doc)]) if (block.get('study')?.kind === 'calendar-task') {
+            objectsMap(doc).delete(id);
+            const index = orderArray(doc).toArray().indexOf(id); if (index >= 0) orderArray(doc).delete(index,1);
+          }
+          map.set('study', {...study,calendar:{...study.calendar,tasks:[{id:'legacy',title:'Tarea guardada',color:'#aabbcc',startDate:'2027-01-08',duration:2}]}});
+          ensureCalendarTextBlocks(doc); reflowCalendarTextBlocks(doc);
+        }, 'study-migration');
       };
     ` }, bundle: true, format: 'esm', write: false, loader: { '.css': 'empty' }, define: { 'import.meta.env': '{}' },
   })
@@ -98,14 +109,15 @@ test('calendar preview, drag distribution, undo, persistence, sync and uniform l
   assert.equal(await page.evaluate(() => doc.getMap('objects').get('calendar').get('study').calendar.tasks.length), 3)
   await expect(page.getByRole('alert')).toContainText('Queda 1 línea')
   assert.equal(await page.evaluate(() => doc.getMap('objects').get('source').get('runs')[0].text), 'Tema cuatro')
-  assert.equal(await calendar.locator('[data-task-id]').count(), 4) // first task has two segments
+  assert.equal(await page.locator('.komu-text[data-calendar-task]').count(), 4) // first task has two native segments
+  await expect(calendar.locator('[data-task-id]')).toHaveCount(0)
   assert.equal(await page.evaluate(() => undoManager.undoStack.length), 1)
   assert.equal(await page.evaluate(() => roundtrip()), true)
   await page.evaluate(() => undoManager.undo())
-  await expect(calendar.locator('.study-calendar-task')).toHaveCount(0)
+  await expect(page.locator('.komu-text[data-calendar-task]')).toHaveCount(0)
   assert.equal(await page.evaluate(() => doc.getMap('objects').get('source').get('runs')[0].text.split('\n').length), 4)
   await page.evaluate(() => undoManager.redo())
-  await expect(calendar.locator('.study-calendar-task')).toHaveCount(4)
+  await expect(page.locator('.komu-text[data-calendar-task]')).toHaveCount(4)
 
   // Long content sets a common day size throughout the calendar, including split segments.
   await page.evaluate(() => {
@@ -119,7 +131,7 @@ test('calendar preview, drag distribution, undo, persistence, sync and uniform l
   const sizes = await calendar.locator('.study-calendar-day').evaluateAll(cells => cells.map(cell => ({ w: cell.getBoundingClientRect().width, h: cell.getBoundingClientRect().height })))
   assert.ok(sizes.every(size => size.w === sizes[0].w && size.h === sizes[0].h))
   assert.ok(sizes[0].h > 156)
-  assert.equal(await calendar.locator('.study-calendar-task').evaluateAll(tasks => tasks.every(task => task.scrollHeight <= task.clientHeight)), true)
+  assert.equal(await page.locator('.komu-text[data-calendar-task]').evaluateAll(tasks => tasks.every(task => task.scrollHeight <= task.clientHeight)), true)
   const height = await calendar.evaluate(el => el.getBoundingClientRect().height)
   await page.evaluate(() => { camera.scale = .5; camera.x = 70; layer.render() })
   assert.ok(Math.abs(await calendar.evaluate(el => el.getBoundingClientRect().height) - height / 2) < 1)
@@ -130,5 +142,8 @@ test('calendar preview, drag distribution, undo, persistence, sync and uniform l
   await page.clock.fastForward(7 * 86400000)
   await expect(calendar.locator('.study-calendar-week')).toHaveCount(1)
   assert.equal(await page.evaluate(() => doc.getMap('objects').get('calendar').get('study').calendar.startDate), '2026-12-01')
+  await page.evaluate(() => upgradeLegacy())
+  await expect(page.locator('.komu-text[data-calendar-task="legacy"]')).toHaveText('Tarea guardada')
+  assert.equal(await page.evaluate(() => roundtrip()), true)
   assert.deepEqual(errors, [])
 })

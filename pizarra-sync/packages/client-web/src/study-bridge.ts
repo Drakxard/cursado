@@ -11,7 +11,7 @@ import { importantTaskSnapshot } from '../../../../lib/important-task-link'
 import { studyPdfRuns } from './study-pdf-link'
 import { installTheoryBridge } from './study-theory-bridge'
 import { validPdfAnchor } from '../../../../lib/study-questions'
-import { showCalendarCreator } from './study-calendar'
+import { showCalendarCreator, ensureCalendarTextBlocks, reflowCalendarTextBlocks } from './study-calendar'
 // Keep insertion available in an open board after a deployment replaces hashed lazy chunks.
 // PDF.js itself remains lazy inside openPdf; diagrams do not need to fetch another module.
 import { importStudyFiles, renderPdfPage } from './study-imports'
@@ -294,6 +294,7 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
       // Reuse the idempotent opening repair before publishing the checkpoint.
       await document.fonts.ready
       if (lifetime.signal.aborted) return
+      doc.transact(() => { ensureCalendarTextBlocks(doc); reflowCalendarTextBlocks(doc) }, 'study-migration')
       canvas.repairBranchOverlaps()
       document.getElementById('board')!.inert = false
       initialized = true; send('ready', { report, converterVersion: STUDY_CONVERTER_VERSION }); checkpoint(); emitPins()

@@ -31,6 +31,10 @@ export function paintStudy(el: HTMLElement, obj: TextObject): boolean {
     return false
   }
   el.dataset.study = study.kind
+  if (study.kind === 'calendar-task') {
+    el.dataset.calendarTask = study.taskId
+    return false // the regular board text renderer and editor own this object
+  }
   if (study.kind === 'calendar' && study.calendar) {
     disposeStudy(el)
     el.style.background = 'transparent'; el.style.border = '0'; el.style.borderRadius = '0'; el.style.overflow = 'visible'
