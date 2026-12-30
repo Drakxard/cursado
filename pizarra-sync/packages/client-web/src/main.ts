@@ -991,6 +991,34 @@ function isTyping(el: EventTarget | null): boolean {
   return !!n && (n.tagName === "INPUT" || n.tagName === "TEXTAREA" || n.isContentEditable);
 }
 
+const arrowPanKeys = new Set<string>();
+let arrowPanFrame = 0, arrowPanTime = 0;
+function arrowPanTarget(target: EventTarget | null): boolean {
+  return !(target instanceof Element && target.closest('input,textarea,select,button,a,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="slider"],[role="menu"],[role="listbox"],dialog'));
+}
+function stopArrowPan(): void {
+  arrowPanKeys.clear();
+  if (arrowPanFrame) cancelAnimationFrame(arrowPanFrame);
+  arrowPanFrame = 0; arrowPanTime = 0;
+}
+function advanceArrowPan(time: number): void {
+  arrowPanFrame = 0;
+  if (!arrowPanKeys.size || canvas.hasSelection() || document.hidden || !boardEl || boardEl.inert ||
+    !arrowPanTarget(document.activeElement) || document.querySelector('dialog[open],.vr-root')) { stopArrowPan(); return; }
+  const x = Number(arrowPanKeys.has('ArrowRight')) - Number(arrowPanKeys.has('ArrowLeft'));
+  const y = Number(arrowPanKeys.has('ArrowDown')) - Number(arrowPanKeys.has('ArrowUp'));
+  const length = Math.hypot(x, y) || 1;
+  const elapsed = arrowPanTime ? Math.min(32, time - arrowPanTime) / 1000 : 1 / 60;
+  arrowPanTime = time;
+  canvas.panByScreen(-x / length * 540 * elapsed, -y / length * 540 * elapsed, true);
+  arrowPanFrame = requestAnimationFrame(advanceArrowPan);
+}
+window.addEventListener('blur', stopArrowPan);
+window.addEventListener('pagehide', stopArrowPan);
+window.addEventListener('pointerdown', stopArrowPan, true);
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopArrowPan(); });
+document.addEventListener('focusin', event => { if (!arrowPanTarget(event.target)) stopArrowPan(); });
+
 // Keyboard: V/H/P tools, hold Space to pan, ? for the shortcuts menu, Esc to close.
 const KEY_TOOL: Record<string, ToolId> = {
   v: "select",
@@ -1004,6 +1032,7 @@ const KEY_TOOL: Record<string, ToolId> = {
 };
 let spacePanning = false;
 window.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.key === 'Escape') stopArrowPan();
   if (document.querySelector("dialog[open]")) return; // an open dialog owns the keyboard (Esc closes it)
   // Canvas zoom (⌘/Ctrl + =/+ to zoom in, ⌘/Ctrl + -/_ to zoom out) — handled before the "is
   // typing" guard so it works even with a field focused (e.g. the zoom input); no text-editing
@@ -1104,7 +1133,7 @@ window.addEventListener("keydown", (e) => {
     }
     return;
   }
-  // Arrow keys select adjacent objects; branches follow siblings / parent / children.
+  // Shift + arrows extends the selection for grouping while continuing from its last neighbour.
   if (
     (e.key === "ArrowLeft" ||
       e.key === "ArrowRight" ||
@@ -1115,8 +1144,18 @@ window.addEventListener("keydown", (e) => {
     !e.altKey
   ) {
     if (canvas.hasSelection()) {
-      canvas.navigateSelection(e.key);
+      stopArrowPan();
+      canvas.navigateSelection(e.key, e.shiftKey);
       e.preventDefault();
+    } else if (!e.defaultPrevented && !e.isComposing && arrowPanTarget(e.target)) {
+      e.preventDefault();
+      if (!arrowPanKeys.has(e.key)) {
+        arrowPanKeys.add(e.key);
+        // Short taps move immediately; holding a key pans at a steady frame-based speed.
+        canvas.panByScreen(e.key === 'ArrowLeft' ? 32 : e.key === 'ArrowRight' ? -32 : 0,
+          e.key === 'ArrowUp' ? 32 : e.key === 'ArrowDown' ? -32 : 0, true);
+        if (!arrowPanFrame) { arrowPanTime = 0; arrowPanFrame = requestAnimationFrame(advanceArrowPan); }
+      }
     }
     return;
   }
@@ -1194,6 +1233,8 @@ window.addEventListener("keydown", (e) => {
   }
 });
 window.addEventListener("keyup", (e) => {
+  arrowPanKeys.delete(e.key);
+  if (!arrowPanKeys.size) stopArrowPan();
   if (document.querySelector(".vr-root")) return; // VR active — see the keydown guard
   if (e.key === " " && spacePanning) {
     spacePanning = false;
@@ -1753,6 +1794,7 @@ window.addEventListener('message', event => {
   try {
     const preferences = canvas.studyToolPreferences();
     boardSearch.destroy();
+    stopArrowPan();
     endMiddlePan();
     contextMenu.close();
     // Flush and release the old page before allocating any new content.

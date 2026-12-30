@@ -391,6 +391,7 @@ export class BoardCanvas {
   };
   private readonly onWindowPointerCancel = (): void => { this.cancelGestures(); };
   private readonly onWindowPointerUp = (): void => {
+    this.stopDragPan();
     if (this.groupMoving) this.endGroupMove();
     else if (this.textLayer.isMoving()) this.textLayer.endMove();
     else if (this.connectorMove) this.endConnectorMove();
@@ -443,7 +444,22 @@ export class BoardCanvas {
     }, { capture: true, signal: this.lifetime.signal });
     opts.container.addEventListener('pointerdown', event => {
       this.pasteCursor = { clientX: event.clientX, clientY: event.clientY };
+      if (event.button === 0 && event.isPrimary) {
+        this.stopDragPan();
+        this.dragPanPointer = { event, startX: event.clientX, startY: event.clientY };
+      }
     }, { capture: true, signal: this.lifetime.signal });
+    window.addEventListener('pointermove', event => {
+      const pointer = this.dragPanPointer;
+      if (!pointer || event.pointerId !== pointer.event.pointerId) return;
+      if (!(event.buttons & 1)) { this.stopDragPan(); return; }
+      pointer.event = event;
+      if ((this.textLayer.isMoving() || this.connectorMove) && !this.dragPanFrame &&
+        Math.hypot(event.clientX - pointer.startX, event.clientY - pointer.startY) >= 4) {
+        this.dragPanTime = 0;
+        this.dragPanFrame = requestAnimationFrame(this.advanceDragPan);
+      }
+    }, { capture: true, passive: true, signal: this.lifetime.signal });
 
     // Camera owns the stage transform; re-sync our viewport-dependent chrome on any change.
     this.viewport = new ViewportController(
@@ -722,11 +738,11 @@ export class BoardCanvas {
     this.viewport.zoomTo(scale);
   }
   /** Move only the local camera, preserving the active tool and selection. */
-  panByScreen(dx: number, dy: number): void {
+  panByScreen(dx: number, dy: number, interactive = false): void {
     this.viewport.applyTransform(this.viewport.scale(), {
       x: this.stage.x() + dx,
       y: this.stage.y() + dy,
-    });
+    }, interactive);
   }
   /** Frame all content in view (or reset when the board is empty). */
   /** World AABB spanning every object on the board — strokes/connectors/text/stamps/images all live in
@@ -2029,6 +2045,7 @@ export class BoardCanvas {
   }
 
   clearSelection(): void {
+    this.navigationCursor = undefined;
     this.textLayer.clearSelection();
     if (this.selectedConnectors.size) {
       this.selectedConnectors.clear();
@@ -2118,18 +2135,66 @@ export class BoardCanvas {
     return true;
   }
 
-  /** Navigate the hierarchy in visual row order; ordinary objects use spatial neighbours. */
-  navigateSelection(key: string): void {
+  private dragPanPointer?: { event: PointerEvent; startX: number; startY: number };
+  private dragPanFrame = 0;
+  private dragPanTime = 0;
+
+  private stopDragPan(): void {
+    if (this.dragPanFrame) cancelAnimationFrame(this.dragPanFrame);
+    this.dragPanFrame = 0;
+    this.dragPanTime = 0;
+    this.dragPanPointer = undefined;
+  }
+
+  /** Keep the grab point under the pointer as the camera reveals space beyond an edge. */
+  private readonly advanceDragPan = (time: number): void => {
+    this.dragPanFrame = 0;
+    const pointer = this.dragPanPointer;
+    if (!pointer || (!this.textLayer.isMoving() && !this.connectorMove)) { this.stopDragPan(); return; }
+    const rect = this.opts.container.getBoundingClientRect();
+    const speed = (at: number, size: number): number => {
+      if (size <= 0) return 0;
+      const edge = Math.min(64, size / 4);
+      const proximity = at < edge ? -Math.min(1, (edge - at) / edge)
+        : at > size - edge ? Math.min(1, (at - size + edge) / edge) : 0;
+      return Math.sign(proximity) * proximity * proximity * 720;
+    };
+    const vx = speed(pointer.event.clientX - rect.left, rect.width);
+    const vy = speed(pointer.event.clientY - rect.top, rect.height);
+    if (!vx && !vy) { this.dragPanTime = 0; return; }
+    const elapsed = this.dragPanTime ? Math.min(32, time - this.dragPanTime) / 1000 : 1 / 60;
+    this.dragPanTime = time;
+    this.textTapEdit = null;
+    this.stage.setPointersPositions(pointer.event);
+    this.viewport.applyTransform(this.viewport.scale(), {
+      x: this.stage.x() - vx * elapsed,
+      y: this.stage.y() - vy * elapsed,
+    }, true);
+    if (this.groupMoving) this.updateGroupMove();
+    else if (this.textLayer.isMoving()) this.textLayer.moveTo(this.point());
+    else if (this.connectorMove) this.updateConnectorMove();
+    this.dragPanFrame = requestAnimationFrame(this.advanceDragPan);
+  };
+
+  private navigationCursor?: { id: string; selection: string };
+
+  /** Shift keeps the selection and advances a separate cursor through its neighbours. */
+  navigateSelection(key: string, extend = false): void {
     const groupRoots = this.textLayer.branches.index.groupRoots;
-    const ids = [...new Set(this.selectionIds().map(id => groupRoots.get(id) ?? id))];
-    if (ids.length !== 1) return;
-    const id = ids[0]!, branches = this.textLayer.branches, index = branches.index;
+    const selected = this.selectionIds();
+    const signature = [...selected].sort().join('\0');
+    const ids = [...new Set(selected.map(id => groupRoots.get(id) ?? id))];
+    const cursor = this.navigationCursor?.selection === signature ? this.navigationCursor.id : undefined;
+    const id = cursor && ids.includes(groupRoots.get(cursor) ?? cursor) ? groupRoots.get(cursor) ?? cursor
+      : ids.length === 1 ? ids[0] : extend ? ids[ids.length - 1] : undefined;
+    if (!id) return;
+    const branches = this.textLayer.branches, index = branches.index;
     const parent = index.parents.get(id);
     const view = this.viewport.worldViewport();
     const inView = (node: string): boolean => {
       const r = this.textLayer.branchBounds(node, true);
-      return !!r && r.x < view.x + view.width && r.x + r.width > view.x &&
-        r.y < view.y + view.height && r.y + r.height > view.y;
+      return !!r && (extend || (r.x < view.x + view.width && r.x + r.width > view.x &&
+        r.y < view.y + view.height && r.y + r.height > view.y));
     };
     const sortRows = (rows: string[]) => [...rows].sort((a, b) => {
       const ra = this.textLayer.branchBounds(a, true), rb = this.textLayer.branchBounds(b, true);
@@ -2180,14 +2245,15 @@ export class BoardCanvas {
           }
         };
         if (parent || index.enabled.has(id)) {
-          if (key === "ArrowLeft" && next === parent) fold(next);
+          if (!extend && key === "ArrowLeft" && next === parent) fold(next);
           else if (key === "ArrowRight" && index.children.get(id)?.includes(next)) {
             if (this.objects.get(id)?.get("locked") !== true)
               this.objects.get(id)?.set("branchCollapsed", false);
           }
         }
       });
-      this.selectById(next);
+      this.selectById(next, extend);
+      this.navigationCursor = { id: next, selection: this.selectionIds().sort().join('\0') };
     }
   }
   /** Select every object on the board (⌘A). */
@@ -2204,11 +2270,12 @@ export class BoardCanvas {
   /** Select a single object by id exactly as a click would (unified through the text layer — works for
    *  connectors too), then pan it into view if it's off-screen. Wired to the offscreen a11y mirror so
    *  keyboard users can pick an object and then act on it with the usual shortcuts (delete/nudge/…). */
-  selectById(id: string): void {
+  selectById(id: string, additive = false): void {
     if (!this.textLayer.branches.isVisible(id)) return;
     if (!this.objects.get(id)) return; // gone (e.g. a stale mirror item during a rebuild)
-    this.clearSelection();
-    this.textLayer.selectText(id); // fires onSelectionChange → selection box / handles / toolbar refresh
+    if (!additive) this.clearSelection();
+    // selectText's additive mode toggles; revisiting a keyboard-selected object must keep it.
+    if (!additive || !this.selectionIds().includes(id)) this.textLayer.selectText(id, additive);
     const r = this.textLayer.worldRectOf(id);
     if (!r) return;
     const view = this.viewport.worldViewport();
@@ -3323,6 +3390,7 @@ export class BoardCanvas {
 
   /** Abort any in-progress single-pointer gesture (used when a pinch begins). */
   cancelGestures(): void {
+    this.stopDragPan();
     this.textTapEdit = null;
     this.groupMoving = false;
     this.groupMoveStart = null;
@@ -3516,6 +3584,7 @@ export class BoardCanvas {
   }
 
   destroy(): void {
+    this.stopDragPan();
     this.branchDeleteDialog?.close();
     this.branchDeleteDialog?.remove();
     this.branchDeleteDialog = null;

@@ -6,7 +6,8 @@ import { uploadImage, uploadAttachment, UploadError, imageSrcUrl } from './uploa
 import { convertStudyBoard, repairStudyReviewMarker, migrationErrorSummary, studyCard, STUDY_CONVERTER_VERSION, type StudyObject, type StudyAttachment, type MigrationReport } from '../../../../lib/study-board-migration'
 import { BOARD_PDF_MIME, BOARD_LINK_MIME, BOARD_IMPORTANT_MIME, BOARD_SHORTCUT_MIME, parseBoardShortcutDrag, parseBoardPdfDrag, parseBoardLinkDrag, parseImportantDrag } from '../../../../lib/board-library-contract'
 import './study.css'
-import { disposeStudy } from './study-render'
+import { disposeStudy, paintImportantCountdown } from './study-render'
+import { importantTaskSnapshot } from '../../../../lib/important-task-link'
 import { studyPdfRuns } from './study-pdf-link'
 import { installTheoryBridge } from './study-theory-bridge'
 import { validPdfAnchor } from '../../../../lib/study-questions'
@@ -367,10 +368,19 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
       })
     }
     if (data.type === 'study-board:countdowns') {
+      // Store the source details in Yjs/checkpoints, including migrated counters.
+      // Missing tasks must never erase the last known reference.
+      doc.transact(() => {
+        for (const map of objectsMap(doc).values()) {
+          const study = map.get('study') as StudyAttachment | undefined
+          if (study?.kind !== 'important') continue
+          const snapshot = importantTaskSnapshot(data.tasks?.[study.taskId || '']?.taskSnapshot)
+          if (snapshot && JSON.stringify(snapshot) !== JSON.stringify(study.taskSnapshot)) map.set('study', { ...study, taskSnapshot: snapshot })
+        }
+      }, 'study-important-reference')
       document.querySelectorAll<HTMLElement>('[data-study="important"]').forEach(element => {
         const map = objectsMap(doc).get(element.dataset.id!), study = map?.get('study') as any, task = data.tasks?.[study?.taskId]
-        const label = element.querySelector<HTMLElement>('.study-card-label')
-        if (label) { label.textContent = task ? `${task.days}d` : 'Vínculo no disponible'; element.style.background = task?.color || '#cbd5e1' }
+        if (study) paintImportantCountdown(element, study, ((map?.get('runs') || []) as TextRun[]).map(run => run.text).join(''), !task)
       })
     }
     if (data.type === 'study-board:import-files' && (!initialized || busy)) {
@@ -565,7 +575,7 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
     if (pdf) { send('publish-pdf',{reference:pdf}); doc.transact(() => insert(studyCard(crypto.randomUUID(), pdf.fileName, { kind: 'pdf', reference: pdf }, x, y))) }
     if (link) doc.transact(() => insert(studyCard(crypto.randomUUID(), link.name, { kind: 'board', reference: link }, x, y)))
     if (shortcut) doc.transact(() => insert(studyCard(crypto.randomUUID(), shortcut.name, { kind: 'shortcut', reference: shortcut }, x, y)))
-    if (important) doc.transact(() => insert(studyCard(crypto.randomUUID(), 'Importante', { kind: 'important', taskId: important.taskId }, x, y)))
+    if (important) doc.transact(() => insert(studyCard(crypto.randomUUID(), important.taskSnapshot?.text || 'Importante', { kind: 'important', ...important }, x, y)))
     if (transfer.files.length) send('files', { files: [...transfer.files] })
   }, true)
   const diagrams = document.querySelector<HTMLButtonElement>('.study-diagrams') || document.createElement('button'); diagrams.type = 'button'; diagrams.className = 'tool study-diagrams'

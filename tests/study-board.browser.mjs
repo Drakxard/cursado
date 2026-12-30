@@ -12,11 +12,14 @@ const bundle = await build({ stdin: { resolveDir: process.cwd(), contents: `
   import {TopicBoardOverlay} from './components/topic-board-overlay';
   import {StudyBoardNavigationContext} from './components/study-board-navigation';
   import {StudyImportantTasks} from './components/study-important-tasks';
+  import {ImportantBoardAssignment} from './components/important-board-assignment';
+  import ImportantProgressView from './components/important-progress-view';
   import {NativeWorkspaceProvider} from './components/local-workspace-provider';
   import {cooperationState} from './lib/client/cooperation';
   const fs=await navigator.storage.getDirectory();
   const dir=await(await fs.getDirectoryHandle('progreso',{create:true})).getDirectoryHandle('pizarras',{create:true});
   const root=createRoot(document.getElementById('root'));
+  window.assignmentFixture=()=>root.render(<NativeWorkspaceProvider rootHandle={fs}><StudyBoardNavigationContext.Provider value={reference=>{window.delegatedBoard=reference}}><button onClick={()=>{window.containerOpened=true}}><ImportantBoardAssignment board={{boardId:'local:important-container-existing',name:'SYN Contenedor',topic:{cooperationSubjectId:'syn',cooperationWeekNumber:12}}}><span>Pizarra contenedor</span></ImportantBoardAssignment></button><ImportantProgressView active onBack={()=>{}} /></StudyBoardNavigationContext.Provider></NativeWorkspaceProvider>);
   const persistentStudy=children=><NativeWorkspaceProvider rootHandle={fs}><StudyImportantTasks>{children}</StudyImportantTasks></NativeWorkspaceProvider>;
   window.openNamedBoard=(id,week)=>root.render(persistentStudy(<TopicBoardOverlay key={id} boardId={id} name="Base de Datos · temas" cooperationWeekNumber={week} rootHandle={fs} onClose={()=>root.render(persistentStudy(<button onClick={()=>window.openPersistentBoard()}>Abrir pizarra</button>))}/>));
   window.openPersistentBoard=()=>window.openNamedBoard('route-first',4);
@@ -276,6 +279,107 @@ test('mixed groups navigate with all four arrows and show only their outer frame
   await expect.poll(()=>frame.evaluate(()=>window.__komuboard.doc.getMap('objects').get('g-label').get('groupId')??null)).toBeNull()
 })
 
+test('arrows pan an unselected board smoothly, preserve zoom and stop for release, focus and selection', { timeout: 90000 }, async t => {
+  const {page,errors}=await pageRegression(t,'arrow-camera')
+  await page.goto(origin+'/study-fixture?board=arrow-camera');await loaded(page)
+  await expect(page.locator('iframe').first()).not.toHaveAttribute('inert','')
+  const frame=engine(page),view=()=>frame.evaluate(()=>window.__komuboard.canvas.worldViewport())
+  const frames=async()=>frame.evaluate(()=>new Promise(resolve=>{let n=8;const step=()=>--n?requestAnimationFrame(step):resolve();requestAnimationFrame(step)}))
+  await frame.evaluate(()=>{window.__komuboard.canvas.clearSelection();window.arrowObjects=JSON.stringify(window.__komuboard.doc.getMap('objects').toJSON())})
+  await page.locator('iframe').first().focus()
+  for(const zoom of [.5,2]){
+    await frame.evaluate(zoom=>window.__komuboard.canvas.restoreStudyView({x:0,y:0,zoom}),zoom)
+    for(const[key,axis,sign]of [['ArrowRight','x',1],['ArrowDown','y',1],['ArrowLeft','x',-1],['ArrowUp','y',-1]]){
+      const before=await view();await frame.locator('body').press(key)
+      const after=await view();assert.ok((after[axis]-before[axis])*zoom*sign>=31,`${key} at ${zoom}: ${JSON.stringify({before,after})}`)
+      assert.equal(after[axis==='x'?'y':'x'],before[axis==='x'?'y':'x'])
+      assert.equal(after.width,before.width)
+    }
+  }
+  await frame.evaluate(()=>window.__komuboard.canvas.restoreStudyView({x:0,y:0,zoom:1}))
+  await page.locator('iframe').first().focus()
+  await page.keyboard.down('ArrowRight')
+  const first=await view();await expect.poll(async()=>(await view()).x-first.x).toBeGreaterThan(70)
+  await page.keyboard.down('ArrowDown');const diagonal=await view()
+  await expect.poll(async()=>{const current=await view();return Math.min(current.x-diagonal.x,current.y-diagonal.y)}).toBeGreaterThan(45)
+  await page.keyboard.up('ArrowRight');await page.keyboard.up('ArrowDown')
+  await frames();const stopped=await view();await frames();assert.deepEqual(await view(),stopped)
+  assert.equal(await frame.evaluate(()=>JSON.stringify(window.__komuboard.doc.getMap('objects').toJSON())===window.arrowObjects),true)
+
+  // Controls retain their own arrow-key behavior and stop a held camera gesture.
+  await page.keyboard.down('ArrowLeft')
+  await frame.evaluate(()=>{const input=document.createElement('input');input.id='arrow-input';input.value='texto';document.body.append(input);input.focus()})
+  await frames();const focused=await view();await frames();assert.deepEqual(await view(),focused)
+  await page.keyboard.up('ArrowLeft');await frame.locator('#arrow-input').press('ArrowRight')
+  assert.deepEqual(await view(),focused)
+  await frame.evaluate(()=>{document.getElementById('arrow-input').remove();const select=document.createElement('select');select.id='arrow-select';select.innerHTML='<option>Uno</option><option>Dos</option>';document.body.append(select);select.focus()})
+  await frame.locator('#arrow-select').press('ArrowDown');assert.deepEqual(await view(),focused)
+  await frame.evaluate(()=>document.getElementById('arrow-select').remove())
+  await page.locator('iframe').first().focus();await page.keyboard.down('ArrowDown')
+  await frame.evaluate(()=>window.dispatchEvent(new Event('blur')))
+  await frames();const blurred=await view();await frames();assert.deepEqual(await view(),blurred)
+  await page.keyboard.up('ArrowDown')
+  await page.locator('iframe').first().focus();await page.keyboard.down('ArrowRight')
+  assert.equal(await frame.evaluate(()=>{const {canvas,doc}=window.__komuboard;canvas.selectById([...doc.getMap('objects').keys()][0]);return canvas.hasSelection()}),true)
+  await frames();const selectedView=await view();await frames();assert.deepEqual(await view(),selectedView)
+  await page.keyboard.up('ArrowRight')
+  assert.deepEqual(errors,[])
+})
+
+test('Shift arrows keep navigating and accumulating complete groups, including offscreen objects', { timeout: 90000 }, async t => {
+  const {page,errors}=await pageRegression(t,'shift-arrow-groups')
+  await page.goto(origin+'/study-fixture?board=shift-arrow-groups');await loaded(page)
+  const frame=engine(page)
+  await expect(page.locator('iframe').first()).not.toHaveAttribute('inert','')
+  await frame.evaluate(()=>{
+    const {doc,canvas}=window.__komuboard,objects=doc.getMap('objects'),MapType=objects.constructor
+    doc.transact(()=>{objects.clear();doc.getArray('order').delete(0,doc.getArray('order').length)})
+    canvas.setTool('select');canvas.restoreStudyView({x:0,y:0,zoom:1})
+    for(const item of [
+      {id:'a',x:150,y:140,groupId:'existing'},
+      {id:'ink',type:'stroke',points:[350,150,400,150],color:'#8b5cf6',width:5,style:'solid',opacity:1,groupId:'existing'},
+      {id:'b',x:150,y:400},{id:'c',x:150,y:650},{id:'d',x:150,y:1500},
+    ]){
+      const map=new MapType()
+      for(const [key,value]of Object.entries({type:'text',fontSize:24,fontFamily:'Arial',align:'left',authorId:'test',width:180,height:50,runs:[{text:item.id}],...item}))map.set(key,value)
+      objects.set(item.id,map);doc.getArray('order').push([item.id])
+    }
+    canvas.selectById('a')
+  })
+  const selection=()=>frame.evaluate(()=>window.__komuboard.canvas.studySelectionIds().sort())
+  await expect.poll(selection).toEqual(['a','ink'])
+  await frame.locator('.komu-text[data-id="a"]').click({force:true})
+  await frame.locator('body').press('Shift+ArrowDown');await expect.poll(selection).toEqual(['a','b','ink'])
+  await frame.locator('body').press('Shift+ArrowDown');await expect.poll(selection).toEqual(['a','b','c','ink'])
+  await frame.locator('body').press('Shift+ArrowDown');await expect.poll(selection).toEqual(['a','b','c','d','ink'])
+  await expect(frame.locator('[data-id="d"]')).toBeInViewport()
+  await frame.locator('body').press('Shift+ArrowUp');await expect.poll(selection).toEqual(['a','b','c','d','ink'])
+  await frame.locator('body').press('Control+g')
+  const groups=await frame.evaluate(()=>['a','b','c','d','ink'].map(id=>window.__komuboard.doc.getMap('objects').get(id).get('groupId')))
+  assert.ok(groups[0]);assert.equal(new Set(groups).size,1)
+  await frame.locator('body').press('Control+z')
+  await expect.poll(()=>frame.evaluate(()=>window.__komuboard.doc.getMap('objects').get('b').get('groupId')??null)).toBeNull()
+  await frame.evaluate(()=>{const {canvas}=window.__komuboard;canvas.selectById('c')})
+  await frame.locator('body').press('Shift+ArrowUp');await expect.poll(selection).toEqual(['b','c'])
+  await frame.evaluate(()=>window.__komuboard.canvas.restoreStudyView({x:0,y:0,zoom:1}))
+  await frame.locator('body').press('ArrowUp');await expect.poll(selection).toEqual(['a','ink'])
+  await frame.evaluate(()=>{
+    const {doc,canvas}=window.__komuboard,objects=doc.getMap('objects'),MapType=objects.constructor
+    for(const [id,x,parent] of [['root',1600,null],['child',1950,'root'],['leaf',2300,'child']]){
+      const map=new MapType()
+      for(const [key,value]of Object.entries({id,type:'text',x,y:200,width:180,height:50,fontSize:24,fontFamily:'Arial',align:'left',authorId:'test',runs:[{text:id}],branchEnabled:true,...(parent?{branchParent:parent}:{})}))map.set(key,value)
+      objects.set(id,map);doc.getArray('order').push([id])
+    }
+    canvas.selectById('root')
+  })
+  await frame.locator('body').press('Shift+ArrowRight');await expect.poll(selection).toEqual(['child','root'])
+  await frame.locator('body').press('Shift+ArrowRight');await expect.poll(selection).toEqual(['child','leaf','root'])
+  await frame.locator('body').press('Shift+ArrowLeft');await expect.poll(selection).toEqual(['child','leaf','root'])
+  await expect(frame.locator('[data-id="leaf"]')).toBeVisible()
+  await frame.locator('body').press('Shift+ArrowRight');await expect.poll(selection).toEqual(['child','leaf','root'])
+  assert.deepEqual(errors,[])
+})
+
 test('selected strokes share one color change and undo while preserving marker style and mixed objects', { timeout: 90000 }, async t => {
   const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await fixture(context)
@@ -395,6 +499,65 @@ test('image rows avoid collisions after resizing and moving with their grouped a
   }).toBeGreaterThanOrEqual(16)
   rows = await snapshot()
   assert.equal(rows.marker.points[1] - rows['image-b'].y, 60)
+})
+
+test('dragging objects and mixed groups pans at every edge, keeps the grab point and stops on release or cancel', { timeout: 120000 }, async t => {
+  const {page,errors}=await pageRegression(t,'drag-edge-pan')
+  await page.goto(origin+'/study-fixture?board=drag-edge-pan');await loaded(page)
+  await expect(page.locator('iframe').first()).not.toHaveAttribute('inert','')
+  const frame=engine(page),frameBox=await page.locator('iframe').first().boundingBox()
+  const view=()=>frame.evaluate(()=>window.__komuboard.canvas.worldViewport())
+  const rows=()=>frame.evaluate(()=>['drag-a','drag-b','drag-ink'].map(id=>window.__komuboard.doc.getMap('objects').get(id).toJSON()))
+  const frames=async(count=8)=>frame.evaluate(count=>new Promise(resolve=>{const step=()=>--count?requestAnimationFrame(step):resolve();requestAnimationFrame(step)}),count)
+  for(const [direction,zoom,group,end]of [['right',1,true,'up'],['left',.5,true,'up'],['down',1.5,true,'up'],['up',1,true,'cancel'],['right',1,false,'up'],['right',1,false,'blur']]){
+    await frame.evaluate(({zoom,group})=>{
+      const {doc,canvas}=window.__komuboard,objects=doc.getMap('objects'),MapType=objects.constructor
+      canvas.clearSelection();doc.transact(()=>{
+        objects.clear();doc.getArray('order').delete(0,doc.getArray('order').length)
+        for(const item of [
+          {id:'drag-a',type:'image',x:400/zoom,y:300/zoom,width:140/zoom,height:100/zoom,src:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='},
+          {id:'drag-b',type:'text',x:580/zoom,y:300/zoom,width:140/zoom,runs:[{text:'Grupo'}],fontSize:20/zoom,fontFamily:'Arial',align:'left'},
+          {id:'drag-ink',type:'stroke',points:[420/zoom,420/zoom,650/zoom,420/zoom],width:5/zoom,color:'#8b5cf6',style:'solid',opacity:1},
+        ]){
+          const map=new MapType();for(const[key,value]of Object.entries({authorId:'test',...(group?{groupId:'drag-group'}:{}),...item}))map.set(key,value)
+          objects.set(item.id,map);doc.getArray('order').push([item.id])
+        }
+      });canvas.setTool('select');canvas.restoreStudyView({x:0,y:0,zoom});canvas.selectById('drag-a');canvas.undoManager.clear()
+    },{zoom,group})
+    const before=await rows(),initialView=await view(),box=await frame.locator('.komu-image[data-id="drag-a"]').boundingBox(),inkBefore=await frame.locator('svg[data-id="drag-ink"]').boundingBox()
+    const start={x:box.x+35,y:box.y+35},target={x:start.x,y:start.y}
+    if(direction==='right')target.x=frameBox.x+frameBox.width-4
+    if(direction==='left')target.x=frameBox.x+4
+    if(direction==='down')target.y=frameBox.y+frameBox.height-4
+    if(direction==='up')target.y=frameBox.y+4
+    await page.mouse.move(start.x,start.y);await page.mouse.down();await page.mouse.move(target.x,target.y,{steps:8})
+    const axis=direction==='left'||direction==='right'?'x':'y',sign=direction==='left'||direction==='up'?-1:1
+    const atEdge=await view()
+    await expect.poll(async()=>((await view())[axis]-atEdge[axis])*sign*zoom).toBeGreaterThan(65)
+    const live=await frame.locator('.komu-image[data-id="drag-a"]').boundingBox()
+    assert.ok(Math.abs(live.x-(target.x-35))<2,`${direction}: horizontal grab point`)
+    assert.ok(Math.abs(live.y-(target.y-35))<2,`${direction}: vertical grab point`)
+    if(group){
+      const ink=await frame.locator('[data-id="drag-ink"]').boundingBox()
+      assert.ok(Math.abs((ink.x-live.x)-(inkBefore.x-box.x))<3,`${direction}: grouped ink stays aligned (${ink.x-live.x} vs ${inkBefore.x-box.x})`)
+      assert.ok(Math.abs((ink.y-live.y)-(inkBefore.y-box.y))<3,`${direction}: grouped ink stays vertically aligned`)
+    }
+    if(end==='cancel')await frame.evaluate(()=>window.dispatchEvent(new PointerEvent('pointercancel')))
+    else if(end==='blur')await frame.evaluate(()=>window.dispatchEvent(new Event('blur')))
+    await page.mouse.up();await frames()
+    const settled=await view(),after=await rows();await frames()
+    assert.deepEqual(await view(),settled,`${end}: camera stopped`)
+    if(end==='up'){
+      const dx=(target.x-start.x)/zoom+settled.x-initialView.x,dy=(target.y-start.y)/zoom+settled.y-initialView.y
+      for(let i=0;i<2;i++){
+        assert.ok(Math.abs(after[i].x-before[i].x-(group||i===0?dx:0))<2/zoom)
+        assert.ok(Math.abs(after[i].y-before[i].y-(group||i===0?dy:0))<2/zoom)
+      }
+      assert.ok(Math.abs(after[2].points[0]-before[2].points[0]-(group?dx:0))<2/zoom)
+      await frame.locator('body').press('Control+z');await expect.poll(rows).toEqual(before)
+    }else assert.deepEqual(after,before,'cancelled drag preserves the original objects')
+  }
+  assert.deepEqual(errors,[])
 })
 
 test('study controls group and center images, attach the group to a tree and keep dragging across the dock', { timeout: 90000 }, async t => {
@@ -1741,6 +1904,59 @@ test('failed migration has one compact notice and retries uploads without losing
 })
 
 
+test('calendar counters preserve source details through missing tasks, reopening and source updates', { timeout: 120000 }, async t => {
+  const browser=await chromium.launch({channel:process.env.CI?undefined:'chrome'});t.after(()=>browser.close())
+  const context=await browser.newContext({viewport:{width:1440,height:1000}});await fixture(context)
+  const page=await context.newPage();await page.goto(origin+'/study-fixture?board=review');await loaded(page)
+  await page.getByRole('button',{name:'Aceptar',exact:true}).click()
+  let frame=engine(page), counter=frame.locator('[data-study=important]')
+  await expect(counter).toHaveAttribute('title',/Examen · 2099-12-31/)
+  const readStudy=()=>engine(page).evaluate(()=>[...window.__komuboard.doc.getMap('objects').values()].find(map=>map.get('study')?.kind==='important').get('study'))
+  await expect.poll(async()=>(await readStudy()).taskSnapshot?.dueDate).toBe('2099-12-31')
+  const writeTasks=async tasks=>page.evaluate(async tasks=>{
+    const root=await navigator.storage.getDirectory(),dir=await root.getDirectoryHandle('progreso')
+    const writer=await(await dir.getFileHandle('importantes.json')).createWritable()
+    await writer.write(JSON.stringify({version:1,tasks}));await writer.close()
+    dispatchEvent(new Event('cursado-workspace-saved'))
+  },tasks)
+  await writeTasks([])
+  await expect(counter).toHaveAttribute('data-task-missing','true')
+  await expect(counter.locator('.study-card-label')).toHaveText(/^\d+d$/)
+  await expect(counter).toHaveAttribute('title',/Examen · 2099-12-31.*Referencia conservada: task/)
+  await page.getByRole('button',{name:/Volver a Estudio/}).click()
+  await page.getByRole('button',{name:'Reabrir',exact:true}).click();await loaded(page)
+  frame=engine(page);counter=frame.locator('[data-study=important]')
+  await expect(counter).toHaveAttribute('data-task-missing','true')
+  assert.equal((await readStudy()).taskSnapshot.text,'Examen')
+  const calendarBundle=await build({stdin:{resolveDir:process.cwd(),contents:`
+    import {createRoot} from 'react-dom/client';
+    import ImportantProgressView from './components/important-progress-view';
+    import {NativeWorkspaceProvider} from './components/local-workspace-provider';
+    import {importantTaskSnapshot} from './lib/important-task-link';
+    const root=await navigator.storage.getDirectory(),params=new URLSearchParams(location.search);
+    createRoot(document.getElementById('root')).render(<NativeWorkspaceProvider rootHandle={root}><ImportantProgressView active onBack={()=>{}} initialCalendarTaskId={params.get('taskId')} initialCalendarTaskSnapshot={importantTaskSnapshot(JSON.parse(params.get('taskSnapshot')||'null'))}/></NativeWorkspaceProvider>);
+  `,loader:'tsx'},loader:{'.css':'empty'},jsx:'automatic',bundle:true,format:'esm',write:false})
+  await context.route('**/calendar-regression.js',route=>route.fulfill({contentType:'text/javascript',body:calendarBundle.outputFiles[0].text}))
+  await context.route('**/biblioteca/pizarra?**',route=>route.fulfill({contentType:'text/html',body:'<div id="root"></div><script type="module" src="/calendar-regression.js"></script>'}))
+  await counter.getByRole('button').click()
+  await expect(page.getByTitle('Biblioteca de Estudio')).toHaveAttribute('src',/taskSnapshot=/)
+  const url=new URL(await page.getByTitle('Biblioteca de Estudio').getAttribute('src'),origin)
+  assert.equal(url.searchParams.get('taskId'),'task')
+  assert.equal(JSON.parse(url.searchParams.get('taskSnapshot')).dueDate,'2099-12-31')
+  let calendar=page.frameLocator('iframe[title="Biblioteca de Estudio"]')
+  await expect(calendar.getByRole('status')).toContainText('“Examen” (2099-12-31)')
+  await expect(calendar.getByRole('heading',{name:/diciembre\s+2099/i})).toBeVisible()
+  await page.getByRole('button',{name:'Cerrar biblioteca'}).click()
+  await writeTasks([{id:'task',text:'Examen actualizado',startDate:'2026-01-01',dueDate:'2099-11-20',url:'',topics:[],archivedAt:'2026-12-01T12:00:00Z'}])
+  await expect(counter).toHaveAttribute('data-task-missing','false')
+  await expect(counter).toHaveAttribute('title',/Examen actualizado · 2099-11-20/)
+  assert.equal((await readStudy()).taskId,'task')
+  await counter.getByRole('button').click()
+  calendar=page.frameLocator('iframe[title="Biblioteca de Estudio"]')
+  await expect(calendar.locator('[data-calendar-date="2099-11-20"]')).toContainText('Examen actualizado')
+  await expect(calendar.getByText(/No se encontró/)).toHaveCount(0)
+})
+
 test('review markers migrate and repair accepted placeholders; countdown and marker geometry follows zoom', { timeout: 120000 }, async t => {
   const browser=await chromium.launch({channel:process.env.CI?undefined:'chrome'}); t.after(()=>browser.close())
   const context=await browser.newContext({viewport:{width:1440,height:1000}}); await fixture(context)
@@ -1753,7 +1969,7 @@ test('review markers migrate and repair accepted placeholders; countdown and mar
   for(const zoom of [1,.25,2]) {
     await frame.evaluate(zoom=>window.__komuboard.canvas.restoreStudyView({x:0,y:0,zoom}),zoom)
     await expect.poll(()=>marker.evaluate(el=>parseFloat(el.style.width))).toBe(56*zoom)
-    sizes.push(await Promise.all([marker.boundingBox(),counter.boundingBox(),frame.locator('[data-shape=rectangle]').boundingBox()]))
+    sizes.push(await Promise.all([marker.boundingBox(),counter.boundingBox(),frame.locator('.komu-text[data-shape=rectangle]').boundingBox()]))
   }
   for(let i=0;i<3;i++) for(const [index,ratio] of [[1,.25],[2,2]]) {
     assert.ok(Math.abs(sizes[index][i].width/sizes[0][i].width-ratio)<.02)
@@ -2542,4 +2758,35 @@ test('arbitrary attachments rename on one click, download original bytes on doub
   assert.equal(restored.runs.map(run => run.text).join(''), 'Renombrado.xls')
   assert.equal(restored.study.key, originalKey)
   assert.equal(await engine(page).evaluate(id => window.__komuboard.canvas.textLayer.branches.index.parents.get(id), id), 'file-tree')
+})
+
+
+test('container boards assign to Importantes and long press renames inline without changing identity', { timeout: 60000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await fixture(context)
+  const page = await context.newPage()
+  await page.goto(origin + '/study-fixture?defer=1')
+  await page.waitForFunction(async () => { try { return (await window.read('progreso/importantes.json')).tasks.length > 0 } catch { return false } })
+  await page.evaluate(() => window.assignmentFixture())
+  await expect(page.getByRole('heading', {name:'Importantes',exact:true})).toBeVisible()
+  await page.getByRole('button', {name:'Pizarra contenedor',exact:true}).click({button:'right'})
+  await page.getByRole('menuitem', {name:'Agregar a Importante'}).click()
+  await page.getByRole('button', {name:/Examen.*2099/}).click()
+  assert.equal(await page.evaluate(()=>Boolean(window.containerOpened)),false)
+  const chip=page.locator('[data-topic-board-id="container-existing"]')
+  await expect(chip).toHaveText(/SYN Contenedor/)
+  const bounds=await chip.boundingBox()
+  await page.mouse.move(bounds.x+bounds.width-8,bounds.y+bounds.height/2)
+  await page.mouse.down()
+  const editor=page.getByRole('textbox', {name:'Nombre de la pizarra'})
+  await expect(editor).toBeVisible()
+  await page.mouse.up()
+  await editor.fill('Repaso SYN')
+  await editor.press('Enter')
+  await expect(chip).toHaveText(/Repaso SYN/)
+  await expect.poll(()=>page.evaluate(async()=> (await window.read('progreso/importantes.json')).tasks[0].topics)).toEqual(['Repaso SYN'])
+  await chip.click()
+  await expect.poll(()=>page.evaluate(()=>window.delegatedBoard?.boardId)).toBe('local:important-container-existing')
+  assert.equal(await page.evaluate(()=>window.delegatedBoard.topic.cooperationSubjectId),'syn')
+  assert.equal(await page.evaluate(()=>window.delegatedBoard.topic.cooperationWeekNumber),12)
 })

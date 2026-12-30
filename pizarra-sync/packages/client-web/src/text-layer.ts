@@ -3378,10 +3378,10 @@ export class TextLayer {
         // The svg's `d`/position stay at the doc points; the live drag is a CSS translate on top of
         // the camera scale() (no `d` rewrite). endMove bakes it (stroke → points; connector → ends).
         const inkEl = this.inkEls.get(id);
-        if (inkEl) {
-          const cam = this.opts.camera();
-          inkEl.style.transform = `translate(${mv.dx * cam.scale}px, ${mv.dy * cam.scale}px) scale(${cam.scale})`;
-        }
+        const bbox = this.inkBBox.get(id);
+        // Edge panning changes the camera before its scheduled sync. Move the SVG's
+        // base and drag offset together so grouped ink never trails images by a frame.
+        if (inkEl && bbox) this.layoutInk(inkEl, bbox);
         continue;
       }
       const el = this.els.get(id);

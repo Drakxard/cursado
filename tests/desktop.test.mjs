@@ -6,6 +6,9 @@ import { desktopEnvironment } from '../scripts/desktop-environment.mjs'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash } from 'node:crypto'
+import { desktopBuildDirectory } from '../scripts/desktop-output.mjs'
+
+const distribution = await desktopBuildDirectory()
 
 test('desktop builds discard dotenv secrets and cloud deployment settings without modifying the parent environment', () => {
   const parent = { PATH: 'tools', GROQ_API_KEY: 'secret', VERCEL: '1', NEXT_PUBLIC_DEPLOYMENT_URL: 'remote', VITE_TOKEN: 'private', APP_AUTH_SECRET: 'private' }
@@ -19,7 +22,7 @@ test('desktop builds discard dotenv secrets and cloud deployment settings withou
 })
 
 test('portable distribution has its runtime, both board engines, local Next assets and no dotenv files', async () => {
-  const root = path.resolve('desktop-dist/Cursado-portable')
+  const root = path.join(distribution, 'Cursado-portable')
   for (const name of ['Cursado.exe', 'runtime/node.exe', 'runtime/LICENSE.txt', 'app/server.js', 'app/.next-desktop/BUILD_ID', 'app/public/pizarra/index.html', 'app/public/study-board/index.html']) {
     assert.ok((await readFile(path.join(root, name))).length > 0, name)
   }
@@ -30,14 +33,21 @@ test('portable distribution has its runtime, both board engines, local Next asse
     }
   }
   await check(root)
-  const bytes = await readFile('desktop-dist/Cursado.exe')
+  const bytes = await readFile(path.join(distribution, 'Cursado.exe'))
   assert.equal(bytes.subarray(0, 2).toString(), 'MZ')
+  const manifest = JSON.parse(await readFile(path.join(distribution, 'desktop-update.json'), 'utf8'))
+  const archive = await readFile(path.join(distribution, 'Cursado-portable.zip'))
+  assert.equal(manifest.protocol, 1)
+  assert.equal(manifest.sha256, createHash('sha256').update(archive).digest('hex'))
+  assert.equal(manifest.size, archive.length)
+  assert.equal(manifest.url, `https://github.com/Drakxard/cursado/releases/download/${manifest.version}/Cursado-portable.zip`)
+  assert.ok(manifest.sequence > 0)
 })
 
 test('single EXE extracts the complete application without downloading a runtime', { timeout: 120000 }, async t => {
-  const zip = await readFile('desktop-dist/Cursado-portable.zip')
+  const zip = await readFile(path.join(distribution, 'Cursado-portable.zip'))
   const version = createHash('sha256').update(zip).digest('hex')
-  const processHandle = spawn(path.resolve('desktop-dist/Cursado.exe'), ['--check'], { windowsHide: true, stdio: 'ignore' })
+  const processHandle = spawn(path.join(distribution, 'Cursado.exe'), ['--check'], { windowsHide: true, stdio: 'ignore' })
   t.after(() => { if (processHandle.exitCode === null) processHandle.kill() })
   const [code] = await once(processHandle, 'exit')
   assert.equal(code, 0, code === 0 ? '' : await readFile(path.join(process.env.TEMP, 'cursado-extract-check.log'), 'utf8').catch(() => 'El ejecutable no completó la extracción'))

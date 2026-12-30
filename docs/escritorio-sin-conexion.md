@@ -1,7 +1,7 @@
 # Cursado para Windows, sin conexión
 
 Abrir **Cursado.exe**. La primera vez extrae la aplicación en
-`%LOCALAPPDATA%\Cursado\versions`; no descarga archivos ni requiere instalar
+`%LOCALAPPDATA%\Cursado\versions`; el primer inicio no necesita descargas ni instalar
 Node.js. Necesita Windows de 64 bits, .NET Framework 4.8 (incluido en Windows
 10 actualizado y Windows 11) y Chrome o Microsoft Edge instalado.
 
@@ -46,8 +46,38 @@ estuvieran únicamente en el servidor deben abrirse con conexión una vez para
 guardar su copia local. La web debe publicar esta misma actualización para leer
 los nuevos adjuntos guardados sin conexión. No borrar esa subcarpeta.
 Pizarra permite elegir **Abrir las privadas y copias de este dispositivo**
-sin iniciar sesión. El programa conserva la misma interfaz de la versión
-compilada; para actualizarla se genera y abre un nuevo ejecutable.
+sin iniciar sesión.
+
+## Actualizaciones con el mismo ejecutable
+
+Conservar el **Cursado.exe de archivo único**: abre la versión más reciente
+preparada en esta PC. No hace falta volver a descargarlo por cada actualización.
+La versión anterior del EXE, que no tenía actualizador, se reemplaza una sola vez.
+
+Al abrir la aplicación y cada seis horas, Cursado consulta su canal de GitHub.
+Si hay una versión nueva, la descarga y comprueba en segundo plano. El trabajo
+actual continúa en la versión abierta. El icono junto al reloj avisa cuando
+está lista y ofrece **Aplicar actualización y reiniciar**. Guardar los cambios
+y cerrar las ventanas antes de confirmar. También se aplica al elegir
+**Salir de Cursado** y volver a abrir el mismo EXE. Cerrar solo la ventana del
+navegador deja el servidor de la versión actual funcionando.
+
+El menú del icono incluye **Buscar actualizaciones**. Sin internet o si falla
+la descarga, se conserva la instalación disponible. Se verifica el SHA-256
+del paquete y se comprueba su ejecutable antes de activar la nueva versión;
+la instalación anterior permanece disponible. Si una actualización no puede
+iniciarse, el lanzador recupera la versión incluida en el EXE.
+
+Las actualizaciones cambian los archivos del programa en
+`%LOCALAPPDATA%\Cursado`, mantienen `http://127.0.0.1:47831` y no reemplazan
+la carpeta de estudio ni el perfil del navegador.
+
+El flujo `.github/workflows/desktop-release.yml` compila y prueba Windows al
+actualizar `main`. Solo después de pasar las pruebas publica un paquete por
+versión y actualiza el manifiesto de `desktop-latest`. La descarga inicial es:
+[Cursado.exe](https://github.com/Drakxard/cursado/releases/download/desktop-latest/Cursado.exe).
+Este enlace y el canal empiezan a funcionar cuando se publica la primera
+ejecución exitosa del flujo en GitHub; una compilación local no publica archivos.
 
 ## Cerrar y diagnóstico
 
@@ -58,7 +88,9 @@ Registro: `%LOCALAPPDATA%\Cursado\desktop.log`.
 
 La alternativa `Cursado-portable.zip` contiene el mismo programa sin el
 autoextractor. Extraer **todo** el ZIP y ejecutar el `Cursado.exe` de esa carpeta;
-no mover el ejecutable separado de `app` y `runtime`.
+no mover el ejecutable separado de `app` y `runtime`. Esta alternativa de
+diagnóstico no incluye el lanzador estable: para actualizaciones automáticas,
+usar el EXE de archivo único.
 
 ## Compilar y comprobar
 
@@ -70,6 +102,11 @@ npm.cmd run test:desktop
 ```
 
 El resultado está en `desktop-dist/Cursado.exe`. También se generan el ZIP,
-el directorio portable y sus sumas SHA-256. No se modifica el despliegue web.
+el directorio portable, sus sumas SHA-256 y `desktop-update.json`.
+El paquete completo queda en `desktop-dist/builds/<compilación>`; se conserva
+la salida anterior si está en uso. `desktop-dist/latest-build.json` identifica
+la nueva compilación y `desktop-dist/Cursado.exe` es una copia de acceso directo
+al ejecutable generado (si esa copia estaba abierta, usar la del paquete nuevo).
+No se modifica el despliegue web ni se publica en GitHub al compilar localmente.
 La compilación puede necesitar internet para dependencias y fuentes;
 el programa generado incluye los recursos necesarios para abrirse sin red.

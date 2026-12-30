@@ -7,6 +7,7 @@ import dynamic from "next/dynamic"
 import { HoldActionButton } from "./hold-action-button"
 import { InlinePdfName } from "./inline-pdf-name"
 
+import { ImportantBoardAssignment } from "./important-board-assignment"
 import { TopicBoardOverlay } from "@/components/topic-board-overlay"
 import { readStudyLocation, updateStudyLocation } from '@/lib/study-location'
 import { CooperationWeekSelector } from "@/components/cooperation-week-selector"
@@ -1278,11 +1279,11 @@ function ContainerBoardDragIcon({subjectId, boardKey, name, pdfReferences, coope
     })
     return()=>{current=false}
   },[subjectId,boardKey])
-  return <span draggable={Boolean(boardId)&&!isNativeReadOnly()} title="Arrastrar acceso a esta pizarra"
+  return <ImportantBoardAssignment board={{boardId:boardId ? `local:important-${boardId}` : "", name, topic:{cooperationSubjectId:subjectId,cooperationWeekNumber,pdfReferences}}}><span draggable={Boolean(boardId)&&!isNativeReadOnly()} title="Arrastrar acceso a esta pizarra"
     onPointerDown={event=>event.stopPropagation()}
     onClick={event=>{if(Date.now()-dragged.current<500){event.preventDefault();event.stopPropagation()}}}
     onDragStart={event=>{dragged.current=Date.now();event.stopPropagation();event.dataTransfer.effectAllowed='copy';event.dataTransfer.setData('application/x-cursado-board-link',JSON.stringify({boardId:`local:important-${boardId}`,name,topic:{cooperationSubjectId:subjectId,cooperationWeekNumber,pdfReferences}}))}}
-    onDragEnd={()=>{dragged.current=Date.now()}}><img draggable={false} src="/pizarra-home.svg" alt="" className="h-7 w-7 object-contain" /></span>
+    onDragEnd={()=>{dragged.current=Date.now()}}><img draggable={false} src="/pizarra-home.svg" alt="" className="h-7 w-7 object-contain" /></span></ImportantBoardAssignment>
 }
 
 export function SubjectWheel({

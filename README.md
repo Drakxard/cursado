@@ -3,6 +3,8 @@
 Versión de Windows sin internet: `npm.cmd run build:desktop` genera
 `desktop-dist/Cursado.exe`, con la aplicación y su servidor local incluidos.
 Seleccionar la misma carpeta que en la web para compartir archivos.
+El EXE nuevo descarga actualizaciones en segundo plano y mantiene el mismo
+acceso; el flujo de Windows publica las versiones al actualizar `main`.
 [Uso, funciones y compilación](docs/escritorio-sin-conexion.md).
 
 Estudio usa **Pizarra Sync**, con sus herramientas y sincronizaci?n existentes.

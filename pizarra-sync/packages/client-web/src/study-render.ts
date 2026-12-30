@@ -4,6 +4,18 @@ import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { SyncedYouTubePlayer } from '../../../../components/study-youtube-player'
 import './study-video.css'
+import { importantLinkPresentation, importantTaskSnapshot, importantCountdownStyle, importantLinkDays } from '../../../../lib/important-task-link'
+
+export function paintImportantCountdown(el: HTMLElement, study: any, fallback: string, missing = false) {
+  const snapshot = importantTaskSnapshot(study.taskSnapshot)
+  const presentation = importantLinkPresentation(snapshot, missing, study.taskId || '', fallback)
+  const label = el.querySelector<HTMLElement>('.study-card-label')
+  if (label) label.textContent = presentation.label
+  el.title = presentation.title
+  el.querySelector('button')?.setAttribute('aria-label', presentation.title)
+  el.style.background = snapshot ? importantCountdownStyle(importantLinkDays(snapshot.dueDate)).from : '#cbd5e1'
+  el.dataset.taskMissing = String(missing)
+}
 
 const videoRoots = new WeakMap<HTMLElement, Root>()
 export function disposeStudy(element: HTMLElement) {
@@ -76,6 +88,7 @@ export function paintStudy(el: HTMLElement, obj: TextObject): boolean {
     button.setAttribute('aria-label', 'Abrir tarea del contador')
     const label = document.createElement('span'); label.className = 'study-card-label'; label.textContent = obj.runs.map(run => run.text).join('')
     button.append(label); button.addEventListener('pointerdown', event => event.stopPropagation()); el.append(button)
+    paintImportantCountdown(el, study, obj.runs.map(run => run.text).join(''), el.dataset.taskMissing === 'true')
     return true
   }
   if (study.kind === 'table' && study.table) {

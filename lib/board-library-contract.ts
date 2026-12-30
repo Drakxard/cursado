@@ -1,3 +1,5 @@
+import { importantTaskSnapshot, type ImportantTaskSnapshot } from './important-task-link.ts'
+
 export const BOARD_PDF_MIME = 'application/x-cursado-board-pdf'
 export type BoardPdfReference = {
   materialId: number
@@ -47,8 +49,13 @@ export function parseBoardLinkDrag(text: string): BoardLinkReference | null {
     return result
   } catch { return null }
 }
-export function parseImportantDrag(text:string):{taskId:string}|null {
-  try { const value=JSON.parse(text);return typeof value.taskId==='string'&&value.taskId.length>0&&value.taskId.length<=200?{taskId:value.taskId}:null } catch{return null}
+export function parseImportantDrag(text:string):{taskId:string; taskSnapshot?:ImportantTaskSnapshot}|null {
+  try {
+    const value=JSON.parse(text)
+    if(typeof value.taskId!=='string'||!value.taskId.length||value.taskId.length>200)return null
+    const taskSnapshot=importantTaskSnapshot(value.taskSnapshot)
+    return {taskId:value.taskId,...(taskSnapshot?{taskSnapshot}:{})}
+  } catch{return null}
 }
 
 export const BOARD_SHORTCUT_MIME = 'application/x-cursado-shortcut'

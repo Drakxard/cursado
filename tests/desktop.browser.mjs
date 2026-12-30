@@ -4,9 +4,10 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import path from 'node:path'
 import { chromium, expect } from '@playwright/test'
+import { desktopBuildDirectory } from '../scripts/desktop-output.mjs'
 
 test('packaged app starts with networking denied, opens Estudio and both board engines, and restores folder content', { timeout: 120000 }, async t => {
-  const root = path.resolve('desktop-dist/Cursado-portable')
+  const root = path.join(await desktopBuildDirectory(), 'Cursado-portable')
   const origin = 'http://127.0.0.1:47832'
   const server = spawn(path.join(root, 'runtime/node.exe'), ['--require', path.resolve('tests/desktop-deny-network.cjs'), path.join(root, 'app/server.js')], {
     cwd: path.join(root, 'app'), windowsHide: true,
@@ -30,7 +31,7 @@ test('packaged app starts with networking denied, opens Estudio and both board e
     await new Promise(resolve => setTimeout(resolve, 200))
   }
   assert.ok(ready, log)
-  const browser = await chromium.launch({ channel: 'chrome', headless: true })
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome', headless: true })
   t.after(() => browser.close())
   const context = await browser.newContext({ serviceWorkers: 'block' })
   await context.route('**/*', route => {

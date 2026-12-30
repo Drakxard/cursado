@@ -75,7 +75,7 @@ export function installTheoryBridge(doc: Y.Doc, canvas: BoardCanvas, send: (type
   doc.on('afterTransaction', changed)
   function key(event: KeyboardEvent) {
     if (event.repeat || event.isComposing || (event.target as Element)?.closest('input,textarea,select,[contenteditable],[role="textbox"]')) return
-    if (activeRoot && (!loadingQuestions || event.key === 'Escape') && !event.ctrlKey && !event.metaKey && !event.altKey && ['ArrowRight', ' ', 'Escape'].includes(event.key)) {
+    if (activeRoot && (!loadingQuestions || event.key === 'Escape') && !(event.shiftKey && event.key === 'ArrowRight') && !event.ctrlKey && !event.metaKey && !event.altKey && ['ArrowRight', ' ', 'Escape'].includes(event.key)) {
       event.preventDefault(); event.stopImmediatePropagation()
       send(mode === 'questions' ? 'questions-command' : 'theory-command', { command: event.key === 'ArrowRight' ? 'next' : event.key === ' ' ? 'pause' : 'escape', rootId: activeRoot, nodes: nodes(activeRoot) })
       return

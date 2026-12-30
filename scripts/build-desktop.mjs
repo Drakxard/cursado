@@ -1,10 +1,11 @@
 import { spawnSync } from 'node:child_process'
-import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseEnv } from 'node:util'
 import { createHash } from 'node:crypto'
 import { desktopEnvironment } from './desktop-environment.mjs'
+import { publishDesktopBuild } from './desktop-output.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const destination = path.join(root, 'desktop-dist')
@@ -127,8 +128,9 @@ async function audit(directory) {
   }
 }
 await audit(portable)
-const references = ['/codepage:65001', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll']
-run(csc, ['/nologo', '/target:winexe', '/platform:x64', '/optimize+', ...references, `/out:${path.join(portable, 'Cursado.exe')}`, path.join(root, 'desktop/Cursado.cs')])
+const references = ['/codepage:65001', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll']
+const updater = path.join(root, 'desktop/Updates.cs')
+run(csc, ['/nologo', '/target:winexe', '/platform:x64', '/optimize+', ...references, `/out:${path.join(portable, 'Cursado.exe')}`, path.join(root, 'desktop/Cursado.cs'), updater])
 
 const zip = path.join(output, 'Cursado-portable.zip')
 // .NET ZipFile includes hidden .next-desktop files, unlike Compress-Archive.
@@ -136,10 +138,15 @@ const quotePS = value => "'" + value.replaceAll("'", "''") + "'"
 run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory(${quotePS(portable)}, ${quotePS(zip)}, [System.IO.Compression.CompressionLevel]::Optimal, $false)`])
 const digest = createHash('sha256').update(await readFile(zip)).digest('hex')
 await writeFile(path.join(output, 'release-id.txt'), digest)
-run(csc, ['/nologo', '/target:winexe', '/platform:x64', '/optimize+', ...references, '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', `/resource:${zip},cursado.zip`, `/resource:${path.join(output, 'release-id.txt')},release-id`, `/out:${path.join(output, 'Cursado.exe')}`, path.join(root, 'desktop/Extract.cs')])
+const sequence = Date.now()
+const version = process.env.CURSADO_DESKTOP_RELEASE_TAG || `desktop-local-${sequence}`
+if (!/^desktop-[a-zA-Z0-9._-]{1,100}$/.test(version)) throw new Error('Etiqueta de escritorio inválida')
+const manifest = { protocol: 1, version, sequence, sha256: digest, size: (await readFile(zip)).length, url: `https://github.com/Drakxard/cursado/releases/download/${version}/Cursado-portable.zip` }
+const manifestFile = path.join(output, 'desktop-update.json')
+await writeFile(manifestFile, JSON.stringify(manifest, null, 2))
+run(csc, ['/nologo', '/target:winexe', '/platform:x64', '/optimize+', ...references, `/resource:${zip},cursado.zip`, `/resource:${manifestFile},release-manifest`, `/out:${path.join(output, 'Cursado.exe')}`, path.join(root, 'desktop/Extract.cs'), updater])
 await cp(path.join(root, 'docs/escritorio-sin-conexion.md'), path.join(output, 'LEEME.md'))
 await writeFile(path.join(output, 'SHA256SUMS.txt'), `${createHash('sha256').update(await readFile(path.join(output, 'Cursado.exe'))).digest('hex')}  Cursado.exe\n${digest}  Cursado-portable.zip\n`)
 if (path.dirname(destination) !== path.resolve(root) || path.basename(destination) !== 'desktop-dist') throw new Error('Directorio de publicación inesperado')
-await rm(destination, { recursive: true, force: true })
-await rename(output, destination)
-console.log(`Listo: ${path.join(destination, 'Cursado.exe')}`)
+const published = await publishDesktopBuild(output, destination, sequence)
+console.log(`Listo: ${published.executable}\nPaquete completo: ${published.directory}`)

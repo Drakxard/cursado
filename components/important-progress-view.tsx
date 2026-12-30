@@ -1,4 +1,5 @@
 "use client"
+import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem } from "./ui/context-menu"
 
 import { isNativeReadOnly } from '@/lib/native-workspace'
 
@@ -103,7 +104,10 @@ function CalendarGestures({ children, onMonthChange }: { children: ReactNode; on
   >{children}</div>
 }
 
-function TopicChip({ topic, taskId, boardId, onRemove, onOpen }: { topic: string; taskId: string; boardId?:string; onRemove: () => void; onOpen: () => void }) {
+function TopicChip({ topic, taskId, boardId, onRemove, onRename, onOpen }: { topic: string; taskId: string; boardId?:string; onRemove: () => void; onRename: (name: string) => void; onOpen: () => void }) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState(topic)
+  const rename = () => { setDraft(topic); setEditing(true) }
   const held = useRef(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const origin = useRef({ x: 0, y: 0 })
@@ -112,7 +116,12 @@ function TopicChip({ topic, taskId, boardId, onRemove, onOpen }: { topic: string
     timer.current = null
   }
   useEffect(() => cancel, [])
-  return <button
+  if (editing) return <input autoFocus aria-label="Nombre de la pizarra" value={draft} maxLength={500}
+    className="min-w-0 rounded-xl border-2 border-green-500 p-3 text-xl" data-row-activation-stop="true"
+    onChange={event => setDraft(event.target.value)}
+    onBlur={() => { if (draft.trim()) onRename(draft.trim()); setEditing(false) }}
+    onKeyDown={event => { event.stopPropagation(); if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { event.preventDefault(); setEditing(false) } }} />
+  return <ContextMenu><ContextMenuTrigger asChild><button
     type="button"
     draggable={Boolean(boardId) && !isNativeReadOnly()}
     data-topic-board-id={boardId}
@@ -125,8 +134,8 @@ function TopicChip({ topic, taskId, boardId, onRemove, onOpen }: { topic: string
       event.dataTransfer.setData(TOPIC_DRAG_TYPE, JSON.stringify({ taskId, boardId }))
       event.dataTransfer.setData("application/x-cursado-board-link", JSON.stringify({ boardId: `local:important-${boardId}`, name: topic }))
     }}
-    title="Abrir pizarra · Arrastrá para mover a otra fila · Mantené presionado para borrar"
-    aria-label={`Tema ${topic}. Abrir pizarra. Mantener presionado para borrar`}
+    title="Abrir pizarra · Arrastrá para mover a otra fila · Mantené presionado para cambiar el nombre"
+    aria-label={`Tema ${topic}. Abrir pizarra. Mantener presionado para cambiar el nombre`}
     className="flex min-h-[4.5rem] min-w-0 items-center justify-center break-words rounded-[1.25rem] bg-green-500 px-4 py-3 text-center text-[1.75rem] leading-tight text-white cursor-pointer select-none touch-pan-y transition-colors hover:bg-green-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     data-row-activation-stop="true"
     onPointerDown={event => {
@@ -136,7 +145,7 @@ function TopicChip({ topic, taskId, boardId, onRemove, onOpen }: { topic: string
       held.current = false
       origin.current = { x: event.clientX, y: event.clientY }
       event.currentTarget.setPointerCapture(event.pointerId)
-      timer.current = setTimeout(() => { timer.current = null; held.current = true; onRemove() }, 650)
+      timer.current = setTimeout(() => { timer.current = null; held.current = true; rename() }, 650)
     }}
     onPointerMove={event => {
       if (Math.hypot(event.clientX - origin.current.x, event.clientY - origin.current.y) > 12) cancel()
@@ -145,14 +154,13 @@ function TopicChip({ topic, taskId, boardId, onRemove, onOpen }: { topic: string
     onPointerCancel={cancel}
     onLostPointerCapture={cancel}
     onClick={() => { if (!held.current) onOpen() }}
-    onContextMenu={event => event.preventDefault()}
     onKeyDown={event => {
       if (isNativeReadOnly()) return
       if ((event.key === " " || event.key === "Enter") && !event.repeat) {
         event.preventDefault()
         cancel()
         held.current = false
-        timer.current = setTimeout(() => { timer.current = null; held.current = true; onRemove() }, 650)
+        timer.current = setTimeout(() => { timer.current = null; held.current = true; rename() }, 650)
       }
     }}
     onKeyUp={event => {
@@ -164,7 +172,10 @@ function TopicChip({ topic, taskId, boardId, onRemove, onOpen }: { topic: string
       }
     }}
     onBlur={cancel}
-  >{boardId&&<span draggable={!isNativeReadOnly()} title="Arrastrar acceso a esta pizarra" aria-label={`Arrastrar pizarra ${topic}`} className="mr-2 cursor-grab" onPointerDown={event=>event.stopPropagation()} onClick={event=>event.stopPropagation()}>▧</span>}{topic}</button>
+  >{boardId&&<span draggable={!isNativeReadOnly()} title="Arrastrar acceso a esta pizarra" aria-label={`Arrastrar pizarra ${topic}`} className="mr-2 cursor-grab" onPointerDown={event=>event.stopPropagation()} onClick={event=>event.stopPropagation()}>▧</span>}{topic}</button></ContextMenuTrigger><ContextMenuContent>
+    <ContextMenuItem disabled={isNativeReadOnly()} onSelect={rename}>Cambiar nombre</ContextMenuItem>
+    <ContextMenuItem disabled={isNativeReadOnly()} onSelect={onRemove}>Quitar de Importantes</ContextMenuItem>
+  </ContextMenuContent></ContextMenu>
 }
 
 const parseDateInput = (input?: string): Date | null => {
@@ -267,6 +278,7 @@ interface TaskItem {
   days?: number
   topics?: string[]
   topicBoardIds?: string[]
+  topicBoardContexts?: ImportantTask["topicBoardContexts"]
   url?: string
 }
 
@@ -285,7 +297,7 @@ import { useLocalWorkspace } from "@/components/local-workspace-provider"
 import { readCalendarMarks, writeCalendarMark, type CalendarMarks } from '@/lib/calendar-marks'
 
 // UI copied from progreso/components/progress-tracker.tsx; only local persistence and study navigation are adapted.
-export default function ImportantProgressView({ active, onBack, initialCalendarTaskId }: { active: boolean; onBack: () => void; initialCalendarTaskId?: string }) {
+export default function ImportantProgressView({ active, onBack, initialCalendarTaskId, initialCalendarTaskSnapshot }: { active: boolean; onBack: () => void; initialCalendarTaskId?: string; initialCalendarTaskSnapshot?: import('@/lib/important-task-link').ImportantTaskSnapshot }) {
   const currentTableIndex = 0
   const [editingId, setEditingId] = useState<string | null>(null)
   const [showArchived, setShowArchived] = useState(false)
@@ -294,7 +306,7 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
   const [isLoading, setIsLoading] = useState(true)
   const [topicInputs, setTopicInputs] = useState<Record<string, string>>({})
   const [addingTopicId, setAddingTopicId] = useState<string | null>(null)
-  const [selectedTopicBoard, setSelectedTopicBoard] = useState<{ boardId: string; name: string; cooperationSubjectId?: string } | null>(null)
+  const [selectedTopicBoard, setSelectedTopicBoard] = useState<{ boardId: string; name: string; cooperationSubjectId?: string; cooperationWeekNumber?: number; pdfReferences?: import("@/lib/board-library-contract").BoardPdfReference[] } | null>(null)
   const closeTopicBoard = useCallback(() => setSelectedTopicBoard(null), [])
   const [deleteTarget, setDeleteTarget] = useState<
     { kind: "task"; taskId: string; label: string } |
@@ -336,7 +348,7 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
   const loaded = useRef(false)
   const baseline = useRef<ImportantTask[]>([])
   const [externalRevision, setExternalRevision] = useState(0)
-  useEffect(() => { const refresh = () => { void queue.current.finally(() => setExternalRevision(n => n + 1)) }; window.addEventListener("cursado-cooperation-applied", refresh); return () => window.removeEventListener("cursado-cooperation-applied", refresh) }, [])
+  useEffect(() => { const refresh = () => { void queue.current.finally(() => setExternalRevision(n => n + 1)) }; window.addEventListener("cursado-cooperation-applied", refresh); window.addEventListener("cursado-important-board-assigned", refresh); return () => { window.removeEventListener("cursado-cooperation-applied", refresh); window.removeEventListener("cursado-important-board-assigned", refresh) } }, [])
   useEffect(() => {
     if (!active) return
     let subscribed = true
@@ -348,7 +360,7 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
       setCalendarMarks(marks)
       baseline.current = tasks
       if(initialCalendarTaskId){
-        const task=tasks.find(task=>task.id===initialCalendarTaskId)
+        const task=tasks.find(task=>task.id===initialCalendarTaskId) ?? initialCalendarTaskSnapshot
         if(task){const [year,month,day]=task.dueDate.split('-').map(Number);setCalendarDate(new Date(year,month-1,day))}
       }
       setTables([{ title: "Importantes", tasks: tasks.map(original => {
@@ -360,7 +372,7 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
       setIsLoading(false)
     }).catch(error => { if (subscribed) { setStorageError(String(error)); setIsLoading(false) } })
     return () => { subscribed = false }
-  }, [rootHandle, isReady, active, initialCalendarTaskId, externalRevision])
+  }, [rootHandle, isReady, active, initialCalendarTaskId, initialCalendarTaskSnapshot?.text, initialCalendarTaskSnapshot?.startDate, initialCalendarTaskSnapshot?.dueDate, externalRevision])
   useEffect(() => {
     if (!active || !loaded.current) return
     setTables(previous => {
@@ -398,7 +410,7 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
       due.setDate(due.getDate() + (task.days ?? task.denominator - task.numerator))
       const start = new Date(due)
       start.setDate(start.getDate() - task.denominator)
-      return { cooperation: task.cooperation, id: task.id, text: task.text, alias: task.alias, archivedAt: task.archivedAt, autoArchive: task.autoArchive, startDate: task.startDate ?? formatDateForStorage(start), dueDate: task.dueDate ?? formatDateForStorage(due), url: task.url ?? "", topics: task.topics ?? [], topicBoardIds: task.topicBoardIds ?? [] }
+      return { cooperation: task.cooperation, id: task.id, text: task.text, alias: task.alias, archivedAt: task.archivedAt, autoArchive: task.autoArchive, startDate: task.startDate ?? formatDateForStorage(start), dueDate: task.dueDate ?? formatDateForStorage(due), url: task.url ?? "", topics: task.topics ?? [], topicBoardIds: task.topicBoardIds ?? [], topicBoardContexts: task.topicBoardContexts }
     })
     const previous = baseline.current
     baseline.current = tasks
@@ -445,7 +457,7 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
           topics.splice(position, 0, topic)
           ids.splice(position, 0, source.boardId)
         }
-        return { ...task, topics, topicBoardIds: ids }
+        return { ...task, topics, topicBoardIds: ids, topicBoardContexts: task.id === to.id && from.topicBoardContexts?.[source.boardId] ? { ...task.topicBoardContexts, [source.boardId]: from.topicBoardContexts[source.boardId] } : task.topicBoardContexts }
       })
       return [{ ...previous[0], tasks: updated }]
     })
@@ -466,7 +478,7 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
     const events: CalendarEvent[] = []
 
     const importantTableIndex = 0
-    const importantTasks = tables[0].tasks.filter(task => !task.archivedAt)
+    const importantTasks = tables[0].tasks.filter(task => !task.archivedAt || task.id === initialCalendarTaskId)
     const today = new Date()
     importantTasks.forEach((task) => {
       if (task.days !== undefined && task.days >= 0) {
@@ -485,7 +497,7 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
     })
 
     return events
-  }, [tables])
+  }, [tables, initialCalendarTaskId])
 
   const selectedCalendarTask = useMemo(() => {
     if (!calendarSelection) return null
@@ -767,6 +779,9 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
       <div className="min-h-screen bg-background flex items-center justify-center">
         <CalendarGestures onMonthChange={moveCalendarMonth}>
           {initialCalendarTaskId&&<Button variant="ghost" onClick={onBack}>Volver a la pizarra</Button>}
+          {initialCalendarTaskId && !isLoading && !storageError && !tables[0].tasks.some(task => task.id === initialCalendarTaskId) && <p role="status" className="mb-3 rounded border p-3 text-sm">
+            No se encontró {initialCalendarTaskSnapshot ? `“${initialCalendarTaskSnapshot.text}” (${initialCalendarTaskSnapshot.dueDate})` : `la tarea ${initialCalendarTaskId}`} en los Importantes de la carpeta abierta. La pizarra conserva la referencia. Revisá que hayas conectado la carpeta correcta o si la tarea fue eliminada.
+          </p>}
           <div className="flex items-center justify-between mb-4 gap-2">
             <Button
               variant="ghost"
@@ -942,7 +957,7 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
                   data-row-activation-stop="true"
                   draggable={currentTable.title === "Importantes" && !isNativeReadOnly()}
                   title="Arrastrar a la pizarra"
-                  onDragStart={event=>{event.stopPropagation();event.dataTransfer.effectAllowed='copy';event.dataTransfer.setData('application/x-cursado-important',JSON.stringify({taskId:task.id}))}}
+                  onDragStart={event=>{event.stopPropagation();event.dataTransfer.effectAllowed='copy';event.dataTransfer.setData('application/x-cursado-important',JSON.stringify({taskId:task.id,taskSnapshot:{text:task.text,startDate:task.startDate,dueDate:task.dueDate}}))}}
                   onClick={() => {
                     const today = new Date()
                     today.setHours(0, 0, 0, 0)
@@ -1062,12 +1077,16 @@ export default function ImportantProgressView({ active, onBack, initialCalendarT
                   </div>
                   <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-3">
                   {(task.topics || []).map((topic, index) => (
-                    <TopicChip key={task.topicBoardIds?.[index] ?? index} topic={topic} taskId={task.id} boardId={task.topicBoardIds?.[index]} onRemove={() => setDeleteTarget({ kind: "topic", taskId: task.id, boardId: task.topicBoardIds?.[index] ?? "", label: topic })} onOpen={() => {
+                    <TopicChip key={task.topicBoardIds?.[index] ?? index} topic={topic} onRename={name => {
+                      const id = task.topicBoardIds?.[index]
+                      if (!id || isNativeReadOnly()) return
+                      setTables(previous => [{ ...previous[0], tasks: previous[0].tasks.map(row => row.id !== task.id ? row : { ...row, topics: row.topics?.map((value, position) => row.topicBoardIds?.[position] === id ? name : value) }) }])
+                    }} taskId={task.id} boardId={task.topicBoardIds?.[index]} onRemove={() => setDeleteTarget({ kind: "topic", taskId: task.id, boardId: task.topicBoardIds?.[index] ?? "", label: topic })} onOpen={() => {
                       const boardId = task.topicBoardIds?.[index]
                       if (boardId) {
                         const due = parseDateInput(task.dueDate) ?? new Date()
                         setStudyBoardRouteHint(boardId, { subject: task.text, week: String(getWeekNumberForDate(due)), name: topic })
-                        setSelectedTopicBoard({ boardId, name: `${task.text} · ${topic}` })
+                        setSelectedTopicBoard({ ...task.topicBoardContexts?.[boardId], boardId, name: `${task.text} · ${topic}` })
                       }
                     }} />
                   ))}

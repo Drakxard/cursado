@@ -10,6 +10,7 @@ import { boardPdfReference, parseBoardLinkDrag, type BoardPdfReference, type Boa
 import { openStudyBoard, saveStudyBoard, confirmStudyMigration } from '@/lib/study-board-workspace'
 import { migrationNeedsReview, migrationErrorSummary, migrationTypeLabel, studyCard, type MigrationReport, type StudyAttachment } from '@/lib/study-board-migration'
 import { readImportantTasks, importantTaskProgress, importantCountdownStyle } from '@/lib/important-tasks'
+import { importantTaskSnapshot } from '@/lib/important-task-link'
 import { cooperationStudyRoomId } from '@/lib/client/cooperation'
 import { startVisibleTask } from '@/lib/client/visible-task'
 import { writeStudyBoardLocation } from '@/lib/study-location'
@@ -195,7 +196,7 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
     if (document.hidden || !rootHandle) return
     try {
       const tasks = await readImportantTasks(rootHandle)
-      send('countdowns', { tasks: Object.fromEntries(tasks.map(task => { const days = importantTaskProgress(task).remaining; return [task.id, { days, color: importantCountdownStyle(days).from }] })) })
+      send('countdowns', { tasks: Object.fromEntries(tasks.map(task => { const days = importantTaskProgress(task).remaining; return [task.id, { days, color: importantCountdownStyle(days).from, taskSnapshot: importantTaskSnapshot(task) }] })) })
     } catch (reason) { setError(String(reason)) }
   }
   useEffect(() => {
@@ -367,7 +368,7 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
       </div>
       {split && <aside className="relative h-full w-1/2 border-l bg-background text-foreground">
         <button className="absolute right-3 top-2 z-10 rounded border bg-background px-2" aria-label="Cerrar biblioteca" onClick={() => { setSplit(false); setAttachment(null); focusBoard() }}>×</button>
-        <iframe key={attachment?.study.taskId || 'library'} ref={library} title="Biblioteca de Estudio" className="h-full w-full border-0" src={`/biblioteca/pizarra?session=${session}&boardId=${encodeURIComponent(boardId)}${attachment?.study.kind === 'important' ? `&mode=calendar&taskId=${encodeURIComponent(attachment.study.taskId || '')}` : ''}`} />
+        <iframe key={attachment?.study.taskId || 'library'} ref={library} title="Biblioteca de Estudio" className="h-full w-full border-0" src={`/biblioteca/pizarra?session=${session}&boardId=${encodeURIComponent(boardId)}${attachment?.study.kind === 'important' ? `&mode=calendar&taskId=${encodeURIComponent(attachment.study.taskId || '')}${attachment.study.taskSnapshot ? `&taskSnapshot=${encodeURIComponent(JSON.stringify(attachment.study.taskSnapshot))}` : ''}` : ''}`} />
       </aside>}
     </div>
     {(!readerVisible || readerLoading) && <button aria-label={backLabel} title={backLabel} disabled={closing} onClick={() => close()} style={{ background: boardTheme === 'dark' ? '#191e27' : '#fff', color: boardTheme === 'dark' ? '#edf0f5' : '#374151', borderColor: boardTheme === 'dark' ? '#343c49' : '#e5e7eb', boxShadow: '0 1px 3px #00000014' }} className="absolute left-0 top-3 z-20 flex h-11 w-11 items-center justify-center rounded-xl border text-xl">{closing ? '…' : '←'}</button>}

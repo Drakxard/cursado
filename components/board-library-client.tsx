@@ -5,6 +5,7 @@ import { StudyBoardNavigationContext } from './study-board-navigation'
 import { useSearchParams } from 'next/navigation'
 import type { AuthSession } from '@/lib/authz'
 import ImportantProgressView from './important-progress-view'
+import { importantTaskSnapshot } from '@/lib/important-task-link'
 import { SubjectWheelLoader } from './subject-wheel-loader'
 import { EmbeddedWorkspaceProvider } from './local-workspace-provider'
 import { PracticeViewerClient } from '@/app/practice/viewer/practice-viewer-client'
@@ -180,7 +181,9 @@ export function BoardLibraryClient({authSession}:{authSession:AuthSession}) {
     void pickWorkspaceRootHandle().then(handle=>{setReadyWorkspaceHandle(handle);setProvidedRoot(handle);setError('')}).catch(error=>setError(error.message))
   }}>Conectar carpeta</button>}{reader&&<button onClick={()=>send('board-library:reader-closed')}>Volver a la pizarra</button>}</main>
   if(!initialized || (!memoryOnly && isLocalStorageMode() && !root)) return reader ? <main aria-busy="true" aria-label="Abriendo PDF" /> : <p role="status">Conectando la biblioteca…</p>
-  const content = calendar ? <ImportantProgressView active onBack={()=>send('board-library:calendar-closed')} initialCalendarTaskId={params.get('taskId')??undefined} /> : reader ? <div ref={viewerHost} style={{height:'100dvh'}}>{resolved && reference
+  let calendarTaskSnapshot
+  try { calendarTaskSnapshot = importantTaskSnapshot(JSON.parse(params.get('taskSnapshot') || 'null')) } catch { /* Old counters may only have an ID. */ }
+  const content = calendar ? <ImportantProgressView active onBack={()=>send('board-library:calendar-closed')} initialCalendarTaskId={params.get('taskId')??undefined} initialCalendarTaskSnapshot={calendarTaskSnapshot} /> : reader ? <div ref={viewerHost} style={{height:'100dvh'}}>{resolved && reference
     ? memoryOnly ? <iframe title="PDF compartido" style={{height:'100%',width:'100%',border:0}} src={`/pdfjs/web/viewer.html?${new URLSearchParams({file:memoryUrl || '',fileName:reference.fileName,boardReader:'1',sharedBoardReader:'1',viewerMode:'inline'})}`} onLoad={()=>{forwardReaderVisibility();forwardNodeContext()}} /> : <PracticeViewerClient material={material} materialId={reference.materialId} mode="inline" boardReader onRequestClose={()=>send('board-library:reader-closed')} />
     : download !== null ? <div role="status" style={{padding:24}}><p>Descargando {reference?.fileName}: {download}%</p><progress value={download} max={100} style={{width:'min(360px, 100%)'}} /></div> : <div aria-busy="true" aria-label="Abriendo PDF" />}</div>
     : <SubjectWheelLoader authSession={authSession} boardLibrary />
