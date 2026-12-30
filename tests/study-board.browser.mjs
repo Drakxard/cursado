@@ -2790,3 +2790,59 @@ test('container boards assign to Importantes and long press renames inline witho
   assert.equal(await page.evaluate(()=>window.delegatedBoard.topic.cooperationSubjectId),'syn')
   assert.equal(await page.evaluate(()=>window.delegatedBoard.topic.cooperationWeekNumber),12)
 })
+
+
+test('background marquee reveals offscreen objects at all edges and resize continues under a stationary pointer', { timeout: 120000 }, async t => {
+  const {page,errors}=await pageRegression(t,'marquee-edge-pan')
+  await page.goto(origin+'/study-fixture?board=marquee-edge-pan');await loaded(page)
+  await expect(page.locator('iframe').first()).not.toHaveAttribute('inert','')
+  const frame=engine(page),bounds=await page.locator('iframe').first().boundingBox()
+  const view=()=>frame.evaluate(()=>window.__komuboard.canvas.worldViewport())
+  for(const [direction,zoom] of [['right',1],['left',.5],['down',1.5],['up',1]]){
+    const horizontal=direction==='right'||direction==='left',sign=direction==='left'||direction==='up'?-1:1
+    const x=horizontal?(sign>0?bounds.width+90:-130):400,y=horizontal?350:(sign>0?bounds.height+90:-130)
+    await frame.evaluate(({x,y,zoom})=>{
+      const {canvas,doc}=window.__komuboard,objects=doc.getMap('objects'),MapType=objects.constructor
+      canvas.clearSelection();doc.transact(()=>{
+        objects.clear();doc.getArray('order').delete(0,doc.getArray('order').length)
+        const map=new MapType();for(const [key,value]of Object.entries({id:'edge-target',type:'text',authorId:'test',x:x/zoom,y:y/zoom,width:80/zoom,fontSize:20/zoom,fontFamily:'Arial',align:'left',runs:[{text:'Target'}]}))map.set(key,value)
+        objects.set('edge-target',map);doc.getArray('order').push(['edge-target'])
+      });canvas.setTool('select');canvas.restoreStudyView({x:0,y:0,zoom})
+    },{x,y,zoom})
+    const before=await frame.evaluate(()=>JSON.stringify(window.__komuboard.doc.getMap('objects').toJSON()))
+    await page.mouse.move(bounds.x+300,bounds.y+250);await page.mouse.down()
+    await page.mouse.move(horizontal?bounds.x+(sign>0?bounds.width-3:3):bounds.x+600,horizontal?bounds.y+500:bounds.y+(sign>0?bounds.height-3:3),{steps:8})
+    await expect.poll(()=>frame.evaluate(()=>window.__komuboard.canvas.selectionIds())).toContain('edge-target')
+    await page.mouse.up()
+    const settled=await view();await page.waitForTimeout(150)
+    assert.deepEqual(await view(),settled)
+    assert.equal(await frame.evaluate(()=>JSON.stringify(window.__komuboard.doc.getMap('objects').toJSON())),before)
+  }
+  await frame.evaluate(()=>{
+    const {canvas,doc}=window.__komuboard,map=doc.getMap('objects').get('edge-target')
+    canvas.clearSelection();map.set('x',400);map.set('y',300);map.set('width',180);canvas.restoreStudyView({x:0,y:0,zoom:1});canvas.selectById('edge-target')
+  })
+  const handle=frame.locator('.komu-text-resize .h-se');await expect(handle).toBeVisible()
+  const grip=await handle.boundingBox()
+  await page.mouse.move(grip.x+grip.width/2,grip.y+grip.height/2);await page.mouse.down()
+  await page.mouse.move(bounds.x+bounds.width-3,bounds.y+500,{steps:8})
+  const atEdge=await view()
+  await expect.poll(async()=>(await view()).x-atEdge.x).toBeGreaterThan(80)
+  const live=await handle.boundingBox()
+  assert.ok(Math.abs(live.x+live.width/2-(bounds.x+bounds.width-3))<5)
+  await page.mouse.up()
+  const settled=await view();await page.waitForTimeout(150);assert.deepEqual(await view(),settled)
+  await frame.evaluate(({width,height})=>{
+    const {canvas}=window.__komuboard;canvas.clearSelection();canvas.restoreStudyView({x:0,y:0,zoom:.75});canvas.textLayer.editOrCreate({x:(width-30)/.75,y:(height-40)/.75})
+  },bounds)
+  await page.keyboard.insertText('Texto que crece\nOtra linea\nOtra linea')
+  await expect.poll(async()=>(await view()).x).toBeGreaterThan(20)
+  await expect.poll(async()=>(await view()).y).toBeGreaterThan(20)
+  const caret=await frame.evaluate(()=>{
+    const selection=getSelection(),range=selection.getRangeAt(0).cloneRange();range.collapse(false)
+    const rect=range.getBoundingClientRect(),board=document.getElementById('board').getBoundingClientRect()
+    return {right:rect.right,bottom:rect.bottom,width:board.right,height:board.bottom,zoom:window.__komuboard.canvas.captureStudyReviewView().zoom}
+  })
+  assert.ok(caret.right<=caret.width-40);assert.ok(caret.bottom<=caret.height-85);assert.equal(caret.zoom,.75)
+  assert.deepEqual(errors,[])
+})

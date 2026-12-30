@@ -119,7 +119,7 @@ export interface TextLayerOptions {
   onCommitted?: (keepTool?: boolean, cancelTool?: boolean) => void;
   onTextInput?: () => void;
   /** Keep newly typed text visible through the camera, never native DOM scrolling. */
-  onCaretPan?: (deltaY: number) => void;
+  onCaretPan?: (deltaX: number, deltaY: number) => void;
   /** Fired each frame a shape's geometry changes visually (local drag/resize, peer glide) so the
    *  canvas can re-route connectors bound to it live (not just on the doc commit). */
   onShapesMoved?: () => void;
@@ -2755,11 +2755,21 @@ export class TextLayer {
         const selection = window.getSelection();
         if (!selection?.rangeCount || !editable.contains(selection.focusNode)) return;
         const range = selection.getRangeAt(0).cloneRange(); range.collapse(false);
-        const rect = range.getBoundingClientRect(), bounds = this.opts.container.getBoundingClientRect();
+        let rect = range.getBoundingClientRect();
+        if (!rect.height && selection.focusNode) {
+          const node = selection.focusNode;
+          if (node.nodeType === Node.TEXT_NODE && selection.focusOffset > 0) {
+            range.setStart(node, selection.focusOffset - 1); range.setEnd(node, selection.focusOffset);
+            rect = range.getBoundingClientRect();
+          } else rect = editable.getBoundingClientRect();
+        }
+        const bounds = this.opts.container.getBoundingClientRect();
         if (!rect.height) return;
         const top = bounds.top + 72, bottom = bounds.bottom - 96;
         const deltaY = rect.bottom > bottom ? bottom - rect.bottom : rect.top < top ? top - rect.top : 0;
-        if (deltaY && bottom > top) this.opts.onCaretPan?.(deltaY);
+        const left = bounds.left + 48, right = bounds.right - 48;
+        const deltaX = rect.right > right ? right - rect.right : rect.left < left ? left - rect.left : 0;
+        if ((deltaX || deltaY) && bottom > top && right > left) this.opts.onCaretPan?.(deltaX, deltaY);
       });
     });
     editable.addEventListener("keydown", (e) => {
@@ -3134,6 +3144,16 @@ export class TextLayer {
   }
   isResizing(): boolean {
     return this.resizing !== null;
+  }
+  isEdgeResizing(): boolean { return this.resizing !== null || this.groupResize !== null; }
+
+  /** Resize deltas are measured from the initial screen point; include camera travel. */
+  resizeAfterPan(event: PointerEvent, dx: number, dy: number): void {
+    const resize = this.resizing ?? this.groupResize;
+    if (!resize) return;
+    resize.startX += dx; resize.startY += dy;
+    if (this.resizing) this.onResizeMove(event);
+    else this.onGroupResizeMove(event);
   }
 
   /** Select a text box (additive toggles it within the current selection). Selecting any grouped

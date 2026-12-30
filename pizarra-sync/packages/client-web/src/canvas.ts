@@ -454,7 +454,7 @@ export class BoardCanvas {
       if (!pointer || event.pointerId !== pointer.event.pointerId) return;
       if (!(event.buttons & 1)) { this.stopDragPan(); return; }
       pointer.event = event;
-      if ((this.textLayer.isMoving() || this.connectorMove) && !this.dragPanFrame &&
+      if ((this.marquee || this.textLayer.isMoving() || this.textLayer.isEdgeResizing() || this.connectorMove) && !this.dragPanFrame &&
         Math.hypot(event.clientX - pointer.startX, event.clientY - pointer.startY) >= 4) {
         this.dragPanTime = 0;
         this.dragPanFrame = requestAnimationFrame(this.advanceDragPan);
@@ -486,7 +486,7 @@ export class BoardCanvas {
       awareness: opts.awareness,
       camera: () => ({ scale: this.stage.scaleX(), x: this.stage.x(), y: this.stage.y() }),
       canOpenLink: () => this.tool === 'select',
-      onCaretPan: deltaY => this.viewport.applyTransform(this.viewport.scale(), { x: this.stage.x(), y: this.stage.y() + deltaY }),
+      onCaretPan: (dx, dy) => this.viewport.applyTransform(this.viewport.scale(), { x: this.stage.x() + dx, y: this.stage.y() + dy }, true),
       onCameraSettled: () => {
         this.renderSelectionBoxes();
         this.renderRemoteSelections(true);
@@ -2150,7 +2150,7 @@ export class BoardCanvas {
   private readonly advanceDragPan = (time: number): void => {
     this.dragPanFrame = 0;
     const pointer = this.dragPanPointer;
-    if (!pointer || (!this.textLayer.isMoving() && !this.connectorMove)) { this.stopDragPan(); return; }
+    if (!pointer || (!this.marquee && !this.textLayer.isMoving() && !this.textLayer.isEdgeResizing() && !this.connectorMove)) { this.stopDragPan(); return; }
     const rect = this.opts.container.getBoundingClientRect();
     const speed = (at: number, size: number): number => {
       if (size <= 0) return 0;
@@ -2172,6 +2172,8 @@ export class BoardCanvas {
     }, true);
     if (this.groupMoving) this.updateGroupMove();
     else if (this.textLayer.isMoving()) this.textLayer.moveTo(this.point());
+    else if (this.marquee) { this.marqueePoint = this.point(); this.flushMarquee(); }
+    else if (this.textLayer.isEdgeResizing()) this.textLayer.resizeAfterPan(pointer.event, -vx * elapsed, -vy * elapsed);
     else if (this.connectorMove) this.updateConnectorMove();
     this.dragPanFrame = requestAnimationFrame(this.advanceDragPan);
   };
