@@ -9,6 +9,7 @@
   },
   "scripts": {
     "build:desktop": "node scripts/build-desktop.mjs",
+    "test:desktop:linux": "node --test tests/desktop-linux-updates.test.mjs tests/desktop-linux.test.mjs",
     "test:desktop": "node --test tests/desktop-updates.test.mjs tests/desktop-output.test.mjs tests/desktop.test.mjs tests/desktop.browser.mjs",
     "build:treap-demo": "node scripts/build-treap-demo.mjs",
     "evaluate:treap": "node --experimental-strip-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/evaluate-treap-generation.mts",

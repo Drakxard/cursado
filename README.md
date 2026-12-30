@@ -7,6 +7,12 @@ El EXE nuevo descarga actualizaciones en segundo plano y mantiene el mismo
 acceso; el flujo de Windows publica las versiones al actualizar `main`.
 [Uso, funciones y compilación](docs/escritorio-sin-conexion.md).
 
+Para Debian y Linux Mint de 64 bits, el mismo comando ejecutado en Linux genera
+`desktop-dist/linux/Cursado-linux-amd64.deb` y `Cursado-linux-x64.run`.
+Incluyen Node.js y descargan actualizaciones en segundo plano, que se aplican al
+salir de Cursado y volver a abrirlo. El flujo de GitHub compila y prueba ambos
+sistemas al actualizar `main`. [Instalación en Linux](docs/escritorio-sin-conexion.md#debian-y-linux-mint).
+
 Estudio usa **Pizarra Sync**, con sus herramientas y sincronizaci?n existentes.
 El ?ltimo bot?n **+** permite agregar material, un enlace de YouTube o abrir
 **Biblioteca** directamente a mitad de pantalla con el mismo inicio de Estudio.

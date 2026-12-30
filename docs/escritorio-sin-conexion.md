@@ -1,4 +1,82 @@
-# Cursado para Windows, sin conexión
+# Cursado para Windows y Linux, sin conexión
+
+## Debian y Linux Mint
+
+La versión Linux es para **x86_64 / amd64**, con glibc 2.28 o posterior y
+Google Chrome o Chromium instalado. Incluye su propio Node.js y los mismos
+recursos locales que Windows. No necesita descargar nada para el primer inicio.
+La compilación se realiza en Ubuntu 22.04; la comprobación en Debian y Mint
+con escritorio y selección de carpeta debe realizarse en el equipo de destino.
+
+La opción recomendada es instalar **Cursado-linux-amd64.deb**:
+
+```sh
+sudo apt install ./Cursado-linux-amd64.deb
+cursado
+```
+
+También aparece **Cursado** en el menú de aplicaciones. El menú contextual del
+acceso incluye **Buscar actualizaciones** y **Salir de Cursado**. La salida pide
+confirmar con Zenity; `libnotify-bin` permite mostrar avisos de actualización.
+El paquete recomienda ambas dependencias. El navegador se instala por separado.
+
+Como alternativa sin instalación, conservar **Cursado-linux-x64.run** y abrirlo:
+
+```sh
+chmod +x Cursado-linux-x64.run
+./Cursado-linux-x64.run
+```
+
+Ambos accesos extraen el programa en `${XDG_DATA_HOME:-$HOME/.local/share}/Cursado`
+y abren `http://127.0.0.1:47831`. Elegir la misma carpeta de estudio que en la web;
+los archivos son compatibles, pero el permiso se concede en cada navegador y
+sistema. No editar simultáneamente desde dos accesos.
+
+Al iniciar y cada seis horas se buscan actualizaciones en el canal Linux de
+GitHub. Se descargan en segundo plano, se comprueban tamaño, SHA-256, rutas y
+ejecución de Node, y se preparan en una carpeta nueva. **Guardar los cambios,
+salir de Cursado y volver a abrir el mismo acceso** aplica la actualización.
+Cerrar solo la ventana del navegador mantiene el servidor en ejecución. No se
+reinicia automáticamente mientras trabajás. Una descarga fallida conserva la
+versión disponible; si la nueva no inicia, se recupera la incluida en el lanzador.
+El `.deb` instala el acceso inicial; las actualizaciones internas se guardan por
+usuario, sin `sudo`, y no cambian la versión que muestra `apt`.
+
+También se puede controlar desde una terminal:
+
+```sh
+cursado --check-updates
+# Guardar los cambios y cerrar las ventanas antes de detener el servidor:
+cursado --stop
+cursado
+```
+
+Con el `.run`, sustituir `cursado` por `./Cursado-linux-x64.run`.
+El registro se guarda en el directorio de datos de Cursado como `desktop.log`.
+Las actualizaciones no cambian la carpeta de estudio ni el perfil del navegador.
+
+El flujo de GitHub genera los instaladores, verifica la extracción y el arranque
+sin red, prueba la interfaz sin internet y publica el canal Linux por separado.
+Después de su primera ejecución exitosa estarán disponibles
+[el instalador .deb](https://github.com/Drakxard/cursado/releases/download/desktop-linux-latest/Cursado-linux-amd64.deb)
+y [el ejecutable .run](https://github.com/Drakxard/cursado/releases/download/desktop-linux-latest/Cursado-linux-x64.run).
+Una compilación local no publica archivos ni activa esos enlaces.
+
+Para compilar en Debian/Mint x86_64, instalar Node.js 22.12+ y `dpkg-dev`, además
+de las dependencias del repositorio:
+
+```sh
+npm ci
+npm --prefix pizarraproyecto-main ci
+npm run build:desktop
+npm run test:desktop:linux
+```
+
+La salida queda en `desktop-dist/linux`, con los paquetes completos en
+`builds/<compilación>`. No reutilizar el `standalone` compilado en Windows: la
+compilación debe hacerse en Linux para incluir sus dependencias nativas.
+
+## Windows
 
 Abrir **Cursado.exe**. La primera vez extrae la aplicación en
 `%LOCALAPPDATA%\Cursado\versions`; el primer inicio no necesita descargas ni instalar

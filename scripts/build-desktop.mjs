@@ -6,13 +6,16 @@ import { parseEnv } from 'node:util'
 import { createHash } from 'node:crypto'
 import { desktopEnvironment } from './desktop-environment.mjs'
 import { publishDesktopBuild } from './desktop-output.mjs'
+import { packageLinux } from './package-desktop-linux.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const destination = path.join(root, 'desktop-dist')
-const output = path.join(root, '.cache/desktop-package')
+const linux = process.platform === 'linux'
+const destination = path.join(root, linux ? 'desktop-dist/linux' : 'desktop-dist')
+const output = path.join(root, linux ? '.cache/desktop-package-linux' : '.cache/desktop-package')
 const portable = path.join(output, 'Cursado-portable')
 const csc = path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
-if (process.platform !== 'win32') throw new Error('El ejecutable de Windows se compila en Windows con .NET Framework 4.8 y Node.js 22.12+.')
+if (!['win32', 'linux'].includes(process.platform)) throw new Error('Compilar en Windows o Linux con Node.js 22.12+.')
+if (linux && process.arch !== 'x64') throw new Error('El paquete Linux requiere un sistema x86_64.')
 
 function run(command, args, env = process.env) {
   const result = spawnSync(command, args, { cwd: root, env, stdio: 'inherit', windowsHide: true })
@@ -35,7 +38,7 @@ if (!process.argv.includes('--package-only')) {
 
 // Only these known generated directories can be replaced. Selected study
 // folders are never read or modified by the packager.
-if (path.relative(path.join(root, '.cache'), output) !== 'desktop-package') throw new Error('Directorio de salida inesperado')
+if (path.dirname(output) !== path.join(root, '.cache') || !['desktop-package', 'desktop-package-linux'].includes(path.basename(output))) throw new Error('Directorio de salida inesperado')
 await rm(output, { recursive: true, force: true })
 await mkdir(path.join(portable, 'runtime'), { recursive: true })
 await cp(path.join(root, '.next-desktop/standalone'), path.join(portable, 'app'), {
@@ -75,7 +78,7 @@ for (const [name, url] of Object.entries({
 await writeFile(path.join(fontDirectory, 'caveat.css'), [400, 700].map(weight => `@font-face{font-family:'Caveat';font-style:normal;font-weight:${weight};font-display:block;src:url('/fonts/caveat/${weight === 400 ? 'regular' : 'bold'}.ttf') format('truetype')}`).join('\n'))
 const boardHtml = path.join(portable, 'app/public/study-board/index.html')
 await writeFile(boardHtml, (await readFile(boardHtml, 'utf8')).replace(/<link\b[^>]*href="https:\/\/fonts\.(?:googleapis|gstatic)\.com[^>]*>/g, '').replace('</head>', '<link rel="stylesheet" href="/fonts/caveat/caveat.css"></head>'))
-await cp(process.execPath, path.join(portable, 'runtime/node.exe'))
+await cp(process.execPath, path.join(portable, linux ? 'runtime/node' : 'runtime/node.exe'))
 await cp(path.join(root, 'LICENSE'), path.join(portable, 'LICENSE.txt'))
 await cp(path.join(root, 'docs/escritorio-sin-conexion.md'), path.join(portable, 'LEEME.md'))
 // Include the runtime's third-party notices and each traced package's license.
@@ -128,6 +131,9 @@ async function audit(directory) {
   }
 }
 await audit(portable)
+if (linux) {
+  await packageLinux({ root, output, portable, destination, run })
+} else {
 const references = ['/codepage:65001', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll']
 const updater = path.join(root, 'desktop/Updates.cs')
 run(csc, ['/nologo', '/target:winexe', '/platform:x64', '/optimize+', ...references, `/out:${path.join(portable, 'Cursado.exe')}`, path.join(root, 'desktop/Cursado.cs'), updater])
@@ -150,3 +156,4 @@ await writeFile(path.join(output, 'SHA256SUMS.txt'), `${createHash('sha256').upd
 if (path.dirname(destination) !== path.resolve(root) || path.basename(destination) !== 'desktop-dist') throw new Error('Directorio de publicación inesperado')
 const published = await publishDesktopBuild(output, destination, sequence)
 console.log(`Listo: ${published.executable}\nPaquete completo: ${published.directory}`)
+}

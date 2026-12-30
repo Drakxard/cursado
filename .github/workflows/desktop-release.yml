@@ -1,4 +1,4 @@
-name: Cursado Windows · actualización automática
+name: Cursado Windows y Linux · actualización automática
 
 on:
   push:
@@ -13,6 +13,42 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  linux:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      CURSADO_DESKTOP_RELEASE_TAG: desktop-linux-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            pizarraproyecto-main/package-lock.json
+      - run: npm ci
+      - run: npm --prefix pizarraproyecto-main ci
+      - name: Probar actualización, verificación y recuperación Linux
+        run: node --test tests/desktop-linux-updates.test.mjs
+      - name: Compilar instalador Debian y ejecutable Linux
+        run: npm run build:desktop
+      - name: Verificar instaladores sin descargas
+        run: node --test tests/desktop-linux.test.mjs
+      - name: Preparar navegador de pruebas
+        run: npx playwright install --with-deps chromium
+      - name: Probar la aplicación Linux sin internet
+        env:
+          CI: '1'
+        run: node --test tests/desktop.browser.mjs
+      - name: Publicar Linux y actualizar su canal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-desktop-linux.mjs
   windows:
     if: github.ref == 'refs/heads/main'
     runs-on: windows-latest

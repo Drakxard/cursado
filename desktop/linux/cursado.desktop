@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Cursado
+Comment=Estudio sin conexión
+Exec=cursado
+Icon=applications-education
+Terminal=false
+Categories=Education;
+Actions=Updates;Quit;
+
+[Desktop Action Updates]
+Name=Buscar actualizaciones
+Exec=cursado --check-updates
+
+[Desktop Action Quit]
+Name=Salir de Cursado
+Exec=cursado --quit

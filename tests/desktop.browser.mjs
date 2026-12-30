@@ -7,9 +7,10 @@ import { chromium, expect } from '@playwright/test'
 import { desktopBuildDirectory } from '../scripts/desktop-output.mjs'
 
 test('packaged app starts with networking denied, opens Estudio and both board engines, and restores folder content', { timeout: 120000 }, async t => {
-  const root = path.join(await desktopBuildDirectory(), 'Cursado-portable')
+  const linux = process.platform === 'linux'
+  const root = path.join(await desktopBuildDirectory(linux ? path.resolve('desktop-dist/linux') : undefined), 'Cursado-portable')
   const origin = 'http://127.0.0.1:47832'
-  const server = spawn(path.join(root, 'runtime/node.exe'), ['--require', path.resolve('tests/desktop-deny-network.cjs'), path.join(root, 'app/server.js')], {
+  const server = spawn(path.join(root, linux ? 'runtime/node' : 'runtime/node.exe'), ['--require', path.resolve('tests/desktop-deny-network.cjs'), path.join(root, 'app/server.js')], {
     cwd: path.join(root, 'app'), windowsHide: true,
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, NODE_ENV: 'production', HOSTNAME: '127.0.0.1', PORT: '47832', NEXT_TELEMETRY_DISABLED: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
