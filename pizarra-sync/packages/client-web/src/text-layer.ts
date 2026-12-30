@@ -1,5 +1,7 @@
 import { BranchLayer, type BranchRect } from './branch-layer';
 import { paintStudy } from "./study-render";
+import { chooseCalendarDuration, commitCalendarDrop, calendarNotice, paintCalendar } from './study-calendar';
+import { localCalendarDate } from '../../../../lib/study-calendar';
 import { studyPdfRuns } from './study-pdf-link';
 import { readToolSettings, saveToolSettings } from './tool-settings';
 // src/text-layer.ts — the board's text objects as an HTML overlay (display boxes + the editor).
@@ -492,6 +494,10 @@ export class TextLayer {
   private readonly selected = new Set<string>();
   /** In-progress drag of the text selection (world-space offset from the grab point). */
   private moveState: { startX: number; startY: number; dx: number; dy: number } | null = null;
+  private calendarDrop: { sourceId: string; calendarId: string; date: string } | null = null;
+  private calendarDropCell: HTMLElement | null = null;
+  private calendarDialog: (() => void) | null = null;
+  private calendarTimer: number;
   private branchMoveIds = new Set<string>();
   /** Stamps stuck to a host that's being dragged — they glide along live (committed via the schema). */
   private movingAttached = new Set<string>();
@@ -510,6 +516,11 @@ export class TextLayer {
     this.root = document.createElement("div");
     this.root.className = "text-layer";
     opts.container.appendChild(this.root);
+    let calendarDay = localCalendarDate();
+    this.calendarTimer = window.setInterval(() => {
+      const today = localCalendarDate();
+      if (today !== calendarDay) { calendarDay = today; this.render(); this.refreshSelectionChrome(); }
+    }, 30000);
     this.branches = new BranchLayer({
       doc: opts.doc, root: this.root, camera: opts.camera,
       bounds: id => this.branchBounds(id, true),
@@ -1142,7 +1153,7 @@ export class TextLayer {
 
   /** Render a text object's runs into its display element. */
   private paint(el: HTMLElement, obj: TextObject): void {
-    if (this.paintedText.get(el) === obj) return;
+    if (this.paintedText.get(el) === obj && (obj.study?.kind !== 'calendar' || el.dataset.calendarToday === localCalendarDate())) return;
     this.paintedText.set(el, obj);
     if (paintStudy(el, obj)) return;
     const runs = obj.study?.kind === 'pdf' ? studyPdfRuns(obj.id, obj.runs) : obj.runs;
@@ -1751,7 +1762,7 @@ export class TextLayer {
     // Lay out shortcuts in world units and scale the finished box. Reflowing at
     // fractional font sizes changes glyph/border rounding and can wrap a PDF
     // name differently at each zoom level.
-    const shortcut = ["pdf", "board", "shortcut"].includes(el.dataset.study || "");
+    const shortcut = ["pdf", "board", "shortcut", "calendar"].includes(el.dataset.study || "");
     const scale = shortcut ? 1 : cam.scale;
     if (shortcut) el.dataset.layoutScale = String(cam.scale);
     else delete el.dataset.layoutScale;
@@ -1781,6 +1792,14 @@ export class TextLayer {
       // not a content-growing min-height, or the box collapses and it's invisible + un-hittable.
       el.style.height = `${height * scale}px`;
       el.style.minHeight = "";
+    } else if (el.dataset.study === 'calendar') {
+      el.style.minHeight = '';
+      // Width changes reflow tasks in world units; camera zoom alone never reflows text.
+      if (width != null && el.dataset.calendarWidth !== String(width)) {
+        const study = this.objects.get(el.dataset.id!)?.get('study') as any;
+        if (study?.calendar) paintCalendar(el, study.calendar, width);
+        el.dataset.calendarWidth = String(width);
+      }
     } else if (isShape && height != null) {
       el.style.minHeight = `${height * scale}px`;
     } else if (isSticky && width != null) {
@@ -3372,6 +3391,7 @@ export class TextLayer {
    *  `broadcast` is false during a canvas-driven group move — the canvas sends ONE unified "drag"
    *  awareness field for all stroke + text ids, so the per-layer broadcast must not overwrite it. */
   moveTo(world: { x: number; y: number }, broadcast = true): void {
+    this.updateCalendarDrop(world);
     const mv = this.moveState;
     if (!mv) return;
     mv.dx = world.x - mv.startX;
@@ -3461,7 +3481,34 @@ export class TextLayer {
       });
     }
   }
+  private clearCalendarDrop(): void {
+    this.calendarDropCell?.classList.remove('calendar-drop-target');
+    this.calendarDropCell = null; this.calendarDrop = null;
+  }
+
+  private updateCalendarDrop(world: { x: number; y: number }): void {
+    this.clearCalendarDrop();
+    if (!this.moveState || this.selected.size !== 1) return;
+    const sourceId = [...this.selected][0]!;
+    const source = this.readObj(sourceId);
+    if (source?.type !== 'text' || source.study || source.groupId || source.locked || !source.runs.some(run => run.text.trim())) return;
+    const bounds = this.opts.container.getBoundingClientRect(), cam = this.opts.camera();
+    const x = bounds.left + cam.x + world.x * cam.scale, y = bounds.top + cam.y + world.y * cam.scale;
+    // Inspect calendar cells directly: the dragged text may cover the pointer's hit target.
+    for (const [calendarId, host] of [...this.els].reverse()) {
+      if (host.dataset.study !== 'calendar' || !host.isConnected || host.style.display === 'none' || this.objects.get(calendarId)?.get('locked')) continue;
+      for (const cell of host.querySelectorAll<HTMLElement>('.study-calendar-day[data-in-range="true"]')) {
+        const rect = cell.getBoundingClientRect();
+        if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) {
+          this.calendarDrop = { sourceId, calendarId, date: cell.dataset.calendarDate! };
+          this.calendarDropCell = cell; cell.classList.add('calendar-drop-target'); return;
+        }
+      }
+    }
+  }
+
   cancelMove(): void {
+    this.clearCalendarDrop();
     if (!this.moveState) return;
     this.moveState = null;
     this.movingAttached.clear();
@@ -3480,6 +3527,19 @@ export class TextLayer {
   /** Commit the drag to the doc (a no-movement click is a no-op), then end the live preview. */
   endMove(): void {
     const mv = this.moveState;
+    const drop = this.calendarDrop;
+    if (mv && drop && Math.hypot(mv.dx, mv.dy) > .01) {
+      this.cancelMove();
+      this.calendarDialog?.();
+      this.calendarDialog = chooseCalendarDuration(duration => {
+        this.calendarDialog = null;
+        const result = commitCalendarDrop(this.opts.doc, drop.sourceId, drop.calendarId, drop.date, duration);
+        if (result && (result.remaining.length || result.clipped)) calendarNotice(`${result.tasks.length === 1 ? 'Se asignó 1 tarea' : `Se asignaron ${result.tasks.length} tareas`} hasta la fecha final.${result.clipped ? ' La última tarea se recortó al último día.' : ''}${result.remaining.length ? ` ${result.remaining.length === 1 ? 'Queda 1 línea sin asignar' : `Quedan ${result.remaining.length} líneas sin asignar`} en el bloque original.` : ''}`);
+        this.render(); this.refreshSelectionChrome();
+      }, () => { this.calendarDialog = null; });
+      return;
+    }
+    this.clearCalendarDrop();
     this.moveState = null;
     this.movingAttached = new Set(); // the commit (translateObjects) carries the stamps in the doc
     if (mv && (Math.abs(mv.dx) >= 0.01 || Math.abs(mv.dy) >= 0.01)) {
@@ -5502,6 +5562,8 @@ export class TextLayer {
 
   destroy(): void {
     this.destroyed = true;
+    clearInterval(this.calendarTimer);
+    this.calendarDialog?.();
     this.pendingBranchLayouts.clear();
     window.removeEventListener("pointermove", this.onGroupResizeMove);
     window.removeEventListener("pointerup", this.onGroupResizeUp);

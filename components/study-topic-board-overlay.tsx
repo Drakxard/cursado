@@ -376,6 +376,7 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
     {menu && <div ref={addMenu} role="dialog" aria-label="Agregar a la pizarra" style={{ position: 'fixed', ...menuPosition, width: 192, boxSizing: 'border-box', maxWidth: 'calc(100vw - 16px)', overflowY: 'auto', background: boardTheme === 'dark' ? '#191e27' : '#fff', color: boardTheme === 'dark' ? '#edf0f5' : '#202020' }} className="absolute z-30 flex flex-col gap-1 rounded-xl border p-2 shadow-lg">
       <button className="rounded px-4 py-2 text-left hover:bg-slate-100" onClick={() => { files.current?.click(); setMenu(false) }}>Agrega material</button>
       <button className="rounded px-4 py-2 text-left hover:bg-slate-100" onClick={addTable}>Tabla</button>
+      <button className="rounded px-4 py-2 text-left hover:bg-slate-100" onClick={() => { send('calendar-create'); setMenu(false); focusBoard() }}>Calendario</button>
       <button className="rounded px-4 py-2 text-left hover:bg-slate-100" onClick={() => { setUrlInput(true); setMenu(false) }}>Link Youtube</button>
       {rootHandle && <button className="rounded px-4 py-2 text-left hover:bg-slate-100" onClick={() => { setSplit(true); setAttachment(null); setMenu(false) }}>Biblioteca</button>}
     </div>}

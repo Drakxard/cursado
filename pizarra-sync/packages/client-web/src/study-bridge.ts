@@ -11,6 +11,7 @@ import { importantTaskSnapshot } from '../../../../lib/important-task-link'
 import { studyPdfRuns } from './study-pdf-link'
 import { installTheoryBridge } from './study-theory-bridge'
 import { validPdfAnchor } from '../../../../lib/study-questions'
+import { showCalendarCreator } from './study-calendar'
 // Keep insertion available in an open board after a deployment replaces hashed lazy chunks.
 // PDF.js itself remains lazy inside openPdf; diagrams do not need to fetch another module.
 import { importStudyFiles, renderPdfPage } from './study-imports'
@@ -27,6 +28,8 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
   const onDocument = ((type: string, listener: EventListenerOrEventListenerObject, value?: boolean | AddEventListenerOptions) => document.addEventListener(type, listener, options(value))) as Document['addEventListener']
   const onBoard = ((type: string, listener: EventListenerOrEventListenerObject, value?: boolean | AddEventListenerOptions) => document.getElementById('board')!.addEventListener(type, listener, options(value))) as HTMLElement['addEventListener']
   const cleanups: (() => void)[] = [() => lifetime.abort()]
+  let calendarDialog: (() => void) | undefined
+  cleanups.push(() => calendarDialog?.())
   const dispose = () => { for (const cleanup of cleanups) cleanup() }
   const params = new URLSearchParams(location.search), session = params.get('session'), boardId = params.get('topicBoard')
   const observer = new MutationObserver(records => {
@@ -358,6 +361,15 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
     if (data.type === 'study-board:insert' && initialized) {
       const at = atCenter(); const value = data.object
       if (value && typeof value === 'object') doc.transact(() => insert({ ...value, id: crypto.randomUUID(), x: value.x ?? at.x, y: value.y ?? at.y }))
+    }
+    if (data.type === 'study-board:calendar-create' && initialized) {
+      calendarDialog?.()
+      calendarDialog = showCalendarCreator(calendar => {
+        const at = atCenter(), id = crypto.randomUUID()
+        const object = studyCard(id, 'Calendario', { kind: 'calendar', calendar }, at.x - 515, at.y - 100)
+        object.width = 1031; delete object.height; delete object.shape; object.bg = 'transparent'; object.borderStyle = 'none'
+        doc.transact(() => insert(object))
+      })
     }
     if (data.type === 'study-board:update-table') {
       const map = objectsMap(doc).get(data.id), study = map?.get('study') as any

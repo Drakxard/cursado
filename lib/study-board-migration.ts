@@ -1,6 +1,7 @@
 // This converter deliberately has no dependency on either board engine.
 // Originals remain in progreso/pizarras; only the returned objects enter Yjs.
 import { parseBoardShortcutDrag } from './board-library-contract.ts'
+import type { StudyCalendar } from './study-calendar'
 export const STUDY_CONVERTER_VERSION = 2
 export type StudyObject = Record<string, any>
 export type LegacyStudyBoard = { version: number; boardId: string; name: string; content: Record<string, any>; assets: Record<string, string> }
@@ -15,7 +16,7 @@ export function migrationErrorSummary(errors: string[]) {
   if (counts.size > 3) lines.push(`Y ${counts.size - 3} problemas adicionales.`)
   return lines.join('\n')
 }
-export type StudyAttachment = { kind: 'file' | 'pdf' | 'board' | 'shortcut' | 'important' | 'review' | 'youtube' | 'table' | 'legacy'; key?: string; mimeType?: string; reference?: any; taskId?: string; taskSnapshot?: import('./important-task-link').ImportantTaskSnapshot; videoId?: string; start?: number; end?: number; table?: any; original?: any; pinned?: boolean; view?: { center: { x: number; y: number }; zoom: number } }
+export type StudyAttachment = { kind: 'file' | 'pdf' | 'board' | 'shortcut' | 'important' | 'review' | 'youtube' | 'table' | 'legacy' | 'calendar'; calendar?: StudyCalendar; key?: string; mimeType?: string; reference?: any; taskId?: string; taskSnapshot?: import('./important-task-link').ImportantTaskSnapshot; videoId?: string; start?: number; end?: number; table?: any; original?: any; pinned?: boolean; view?: { center: { x: number; y: number }; zoom: number } }
 
 export function studyReviewMarker(id: string, item: StudyObject): StudyObject {
   const view = item.reviewView

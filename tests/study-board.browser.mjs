@@ -102,6 +102,60 @@ function onePagePdf() {
 }
 const engine = page => page.frames().find(frame => frame.url().includes('/study-board/index.html'))
 
+test('calendar add menu creates a preview and real pointer scheduling supports Ctrl+Z and reopening', { timeout: 90000 }, async t => {
+  const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await fixture(context)
+  const page = await context.newPage(), errors = []; page.on('pageerror', error => errors.push(error.message))
+  await page.clock.install({ time: new Date('2026-12-30T15:00:00Z') })
+  await page.goto(origin + '/study-fixture?board=calendar-flow'); await loaded(page)
+  let frame = engine(page)
+  await frame.locator('.study-plus').click()
+  await page.getByRole('button', { name: 'Calendario', exact: true }).click()
+  await expect(frame.getByRole('dialog', { name: 'Toca para editar' })).toBeVisible()
+  await frame.getByLabel('Fecha hasta').fill('2027-01-10')
+  await mkdir('test-results/study-calendar', { recursive: true })
+  await page.screenshot({ path: 'test-results/study-calendar/preview.png' })
+  await frame.getByRole('button', { name: 'Confirmar', exact: true }).click()
+  const calendarId = await frame.evaluate(() => [...window.__komuboard.doc.getMap('objects')].find(([, map]) => map.get('study')?.kind === 'calendar')[0])
+  await frame.evaluate(calendarId => {
+    const { doc, canvas } = window.__komuboard, objects = doc.getMap('objects'), source = new objects.constructor()
+    canvas.setTool('select'); canvas.restoreStudyView({ x: 0, y: 0, zoom: 1 })
+    doc.transact(() => {
+      objects.get(calendarId).set('x', 280); objects.get(calendarId).set('y', 90)
+      for (const [key, value] of Object.entries({ id: 'calendar-source', type: 'text', x: 25, y: 400, width: 220,
+        runs: [{ text: 'Repaso de bases\nEspacios vectoriales\nOrtogonalidad\nTransformación lineal' }], fontFamily: 'Arial', fontSize: 20, align: 'left', authorId: 'test' })) source.set(key, value)
+      objects.set('calendar-source', source); doc.getArray('order').push(['calendar-source'])
+    })
+    canvas.clearSelection(); canvas.undoManager.clear()
+  }, calendarId)
+  const source = frame.locator('.komu-text[data-id="calendar-source"]'), cell = frame.locator(`[data-id="${calendarId}"] [data-calendar-date="2027-01-03"]`)
+  const from = await source.boundingBox(), to = await cell.boundingBox()
+  await page.mouse.move(from.x + 25, from.y + 15); await page.mouse.down()
+  await page.mouse.move(to.x + to.width / 2, to.y + 65, { steps: 10 })
+  await expect(frame.locator('.calendar-drop-target')).toHaveCount(1)
+  await page.mouse.up()
+  await frame.getByRole('button', { name: '3d', exact: true }).click()
+  await expect(frame.getByRole('alert')).toContainText('Queda 1 línea')
+  const tasks = () => frame.evaluate(id => window.__komuboard.doc.getMap('objects').get(id).get('study').calendar.tasks, calendarId)
+  assert.equal((await tasks()).length, 3)
+  await expect(source).toHaveText('Transformación lineal')
+  await frame.locator('body').press('Control+z')
+  assert.equal((await tasks()).length, 0)
+  await expect(source).toContainText('Repaso de bases')
+  assert.equal(await frame.evaluate(() => window.__komuboard.doc.getMap('objects').get('calendar-source').get('x')), 25)
+  await frame.locator('body').press('Control+Shift+z')
+  assert.equal((await tasks()).length, 3)
+  await frame.getByRole('button', { name: 'Cerrar', exact: true }).click()
+  await page.screenshot({ path: 'test-results/study-calendar/calendar.png' })
+  await page.getByRole('button', { name: 'Volver a Estudio', exact: true }).click()
+  await expect(page.locator('iframe')).toHaveCount(0)
+  await page.evaluate(() => window.openBoard('calendar-flow')); await loaded(page)
+  frame = engine(page)
+  assert.equal((await tasks()).length, 3)
+  await expect(frame.locator(`[data-id="${calendarId}"] .study-calendar-week`)).toHaveCount(2)
+  assert.deepEqual(errors, [])
+})
+
 test('PDF theory creates editable native branches once and restores preparation through undo and redo', { timeout:60000 }, async t => {
   const browser=await chromium.launch({channel:process.env.CI?undefined:'chrome'});t.after(()=>browser.close())
   const context=await browser.newContext({viewport:{width:1440,height:1000}});await fixture(context)
@@ -2093,7 +2147,7 @@ test('study figjam dock, ink controls and live Shift preserve geometry, collabor
   assert.ok(mobileDraw.x >= 0 && mobileDraw.x + mobileDraw.width <= 390)
   assert.ok(mobileDraw.y + mobileDraw.height < mobileDock.y)
   await frame.locator('.study-plus').click()
-  await expect(page.getByRole('dialog', { name: 'Agregar a la pizarra', exact: true }).getByRole('button')).toHaveText(['Agrega material', 'Link Youtube', 'Biblioteca'])
+  await expect(page.getByRole('dialog', { name: 'Agregar a la pizarra', exact: true }).getByRole('button')).toHaveText(['Agrega material', 'Tabla', 'Calendario', 'Link Youtube', 'Biblioteca'])
   await page.keyboard.press('Escape')
   await frame.locator('[data-tool="text"]').click()
   await expect.poll(() => frame.evaluate(() => window.__komuboard.canvas.tool)).toBe('text')
@@ -2107,7 +2161,7 @@ test('study figjam dock, ink controls and live Shift preserve geometry, collabor
   assert.deepEqual(errors, [])
 })
 
-test('study chrome anchors the three-item add menu and keeps diagrams and header controls compact', { timeout: 60000 }, async t => {
+test('study chrome anchors the add menu and keeps diagrams and header controls compact', { timeout: 60000 }, async t => {
   const { page, errors } = await pageRegression(t, 'compact-chrome')
   await page.goto(origin + '/study-fixture?board=compact-chrome'); await loaded(page)
   await page.addStyleTag({ path: 'components/study-diagrams.css' })
@@ -2126,7 +2180,7 @@ test('study chrome anchors the three-item add menu and keeps diagrams and header
   await expect(page.getByRole('dialog', { name: 'Diagramas', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Cerrar diagramas', exact: true }).click()
   await plus.click()
-  await expect(menu.getByRole('button')).toHaveText(['Agrega material', 'Link Youtube', 'Biblioteca'])
+  await expect(menu.getByRole('button')).toHaveText(['Agrega material', 'Tabla', 'Calendario', 'Link Youtube', 'Biblioteca'])
   const nearButton = async () => {
     const anchor = await plus.boundingBox(), popup = await menu.boundingBox()
     return !!anchor && !!popup && Math.abs(anchor.y - popup.y - popup.height - 8) < 2 && Math.abs(anchor.x + anchor.width - popup.x - popup.width) < 2 && popup.x >= 0 && popup.x + popup.width <= page.viewportSize().width

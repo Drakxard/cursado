@@ -1,4 +1,5 @@
 import type { TextObject } from '@komuboard/shared'
+import { paintCalendar } from './study-calendar'
 import { createFormulaEvaluator } from '../../../../pizarraproyecto-main/src/formulas_excel'
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -30,6 +31,12 @@ export function paintStudy(el: HTMLElement, obj: TextObject): boolean {
     return false
   }
   el.dataset.study = study.kind
+  if (study.kind === 'calendar' && study.calendar) {
+    disposeStudy(el)
+    el.style.background = 'transparent'; el.style.border = '0'; el.style.borderRadius = '0'; el.style.overflow = 'visible'
+    paintCalendar(el, study.calendar, obj.width || 1031)
+    return true
+  }
   if (study.kind === 'file') {
     el.title = 'Un clic para editar el nombre · Doble clic para descargar'
     el.setAttribute('aria-label', obj.runs.map(run => run.text).join(''))
