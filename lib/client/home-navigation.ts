@@ -72,6 +72,7 @@ export async function returnToHome() {
     await saveEmbeddedDocuments(window)
     for (const save of [...saves]) await save()
     await waitForWrites()
+    try { sessionStorage.setItem('study-show-home-once', '1') } catch { /* Storage can be disabled. */ }
     window.location.assign('/')
   } catch (error) {
     window.dispatchEvent(new CustomEvent('cursado-home-error', { detail: error instanceof Error ? error.message : 'No se pudieron guardar los cambios.' }))

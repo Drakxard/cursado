@@ -1,8 +1,9 @@
 import { readWorkspaceJson, writeWorkspaceJson } from './workspace-json.ts'
 import { withWorkspaceFileLock } from './workspace-file-lock.ts'
 import { acceptMigrationTypes, type LegacyStudyBoard, type MigrationReport } from './study-board-migration.ts'
+import { latestStudyBoardView, studyBoardView, type StudyBoardView } from './study-board-view.ts'
 
-export type StudyBoardRecord = { version: 1; boardId: string; roomId: string; status: 'pending' | 'accepted' | 'cancelled'; draft?: string; report?: MigrationReport; imported?: boolean; localPdfReferences?: string[] }
+export type StudyBoardRecord = { version: 1; boardId: string; roomId: string; status: 'pending' | 'accepted' | 'cancelled'; draft?: string; report?: MigrationReport; imported?: boolean; localPdfReferences?: string[]; view?: StudyBoardView }
 const path = (id: string) => {
   if (!/^[a-zA-Z0-9-]{1,100}$/.test(id)) throw new Error('Identificador de pizarra inválido.')
   return `progreso/pizarra-sync/${id}.json`
@@ -80,17 +81,24 @@ export async function openStudyBoard(root: FileSystemDirectoryHandle | null, boa
       record = {...record,localPdfReferences:(source?.content.shapes || []).filter((shape:any)=>shape.visualType === 'pdf-shortcut' && shape.pdfReference).map((shape:any)=>JSON.stringify([shape.pdfReference.subjectId,shape.pdfReference.materialId,shape.pdfReference.workspaceFileId]))}
       await writeWorkspaceJson(root,path(boardId),record)
     }
+    const view = latestStudyBoardView(record.roomId, record.view)
+    if (view) record = { ...record, view }
     const approved = await readWorkspaceJson<Record<string, number>>(root, approvalsPath, {})
     return { record, snapshot, approved }
   })
 }
-export async function saveStudyBoard(root: FileSystemDirectoryHandle, boardId: string, update: Partial<Pick<StudyBoardRecord, 'draft' | 'report' | 'imported' | 'status' | 'localPdfReferences'>>) {
+export async function saveStudyBoard(root: FileSystemDirectoryHandle, boardId: string, update: Partial<Pick<StudyBoardRecord, 'draft' | 'report' | 'imported' | 'status' | 'localPdfReferences' | 'view'>>) {
   return withWorkspaceFileLock(`study-sync:${boardId}`, async () => {
     const record = await readWorkspaceJson<StudyBoardRecord | null>(root, path(boardId), null)
     if (!record) throw new Error('Falta la asociación de esta pizarra.')
     // A second tab cannot undo an explicit acceptance with an older pending checkpoint.
     if (record.status === 'accepted' && update.status !== 'cancelled') delete update.status
     if(update.localPdfReferences) update.localPdfReferences = [...new Set([...(record.localPdfReferences || []),...update.localPdfReferences])]
+    if (update.view) {
+      const view = studyBoardView(update.view)
+      if (!view || (record.view && record.view.updatedAt > view.updatedAt)) delete update.view
+      else update.view = view
+    }
     const next = { ...record, ...update }
     await writeWorkspaceJson(root, path(boardId), next)
     return next

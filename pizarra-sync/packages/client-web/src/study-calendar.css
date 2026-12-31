@@ -26,6 +26,14 @@
 .study-calendar-column-resize.study-calendar-column-edge{opacity:1}
 .study-calendar-column-edge::after{content:"";position:absolute;top:50%;left:3px;width:6px;height:28px;transform:translateY(-50%);border-radius:4px;background:#a24dff;border:1px solid white;box-shadow:0 0 2px #0003;box-sizing:border-box}
 .study-calendar-column-guide{position:absolute;top:0;bottom:0;border-left:2px solid #a24dff;pointer-events:none;z-index:8}
+.ctb-pop.study-calendar-schedule{position:fixed;z-index:10020;display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:6px;max-width:calc(100vw - 16px);box-sizing:border-box;padding:8px 10px;border:1px solid #555;border-radius:12px;background:#252525;color:white;box-shadow:0 5px 18px #0003;font:14px Arial,sans-serif;pointer-events:auto}
+.study-calendar-schedule button,.study-calendar-schedule input{box-sizing:border-box;height:30px;border:1px solid #666;border-radius:5px;background:#363636;color:white;font:inherit}
+.study-calendar-schedule button{padding:0 8px;cursor:pointer}.study-calendar-schedule button[aria-pressed=true]{background:#a24dff;border-color:#c396ff}
+.study-calendar-schedule input{width:52px;padding:0 4px}.study-calendar-schedule-hint{margin-right:4px;font-size:13px}
+.calendar-picking-start .study-calendar-day[data-in-range=true]{cursor:crosshair;pointer-events:auto}
+.study-calendar-day.calendar-start-target{outline:3px solid #a24dff;outline-offset:-3px}
+.text-layer[data-calendar-group-move=true]>.komu-connector-dots,.text-layer[data-calendar-group-move=true]>.komu-text-resize{display:none!important}
+.study-calendar-task.calendar-moving-task{outline:2px solid #a24dff;outline-offset:-2px}
 .study-calendar-duration-handle{display:none;position:absolute;right:-24px;top:20%;width:9px;height:28px;border:2px solid white;border-radius:6px;background:#a24dff;cursor:ew-resize;pointer-events:auto;touch-action:none}
 .komu-text-resize-calendar-task>.study-calendar-duration-handle{display:block}
 .study-calendar-task-duration{position:absolute;top:calc(100% + 10px);right:0;display:flex;align-items:center;gap:8px;white-space:nowrap;background:var(--surface,#fff);color:var(--text,#182235);border:1px solid #cbd5e1;border-radius:8px;padding:3px 5px;font:13px Arial,sans-serif;pointer-events:auto;box-shadow:0 2px 8px #0002}

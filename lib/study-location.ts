@@ -4,6 +4,7 @@ export type StudyBoardLocation = { boardId: string; name: string; cooperationSub
 export type StudySubjectLocation = { subjectId: string; date: string | null; section: 'theory' | 'exercises'; weekly: boolean }
 export type StudyLocation = ReturnType<typeof parseStudyLocation>
 type RouteCatalog = Record<string, { query: string; key: string }>
+type SavedStudyRoutes = { version: number; routes: RouteCatalog; lastLocation?: { path: string; query: string; key: string } }
 const routeFile = 'progreso/rutas-estudio.json'
 let routes: RouteCatalog = {}, currentQuery: string | null = null
 let workspace: FileSystemDirectoryHandle | null = null, readOnly = false
@@ -15,6 +16,14 @@ export function setStudyBoardRouteHint(id: string, hint: { subject: string; week
 
 export const studySlug = (name: string) => name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 100) || 'pizarra'
 export const isStudyPath = (path: string) => path === '/estudio' || path === '/imp' || /^\/materia\/[^/]+$/.test(path) || /^\/pizarra\/[^/]+\/[^/]+\/[^/]+$/.test(path)
+
+export async function readLastStudyLocation(root: FileSystemDirectoryHandle) {
+  const { readWorkspaceJson } = await import('./workspace-json.ts')
+  const saved = await readWorkspaceJson<SavedStudyRoutes>(root, routeFile, { version: 1, routes: {} }, true)
+  const last = saved?.version === 1 ? saved.lastLocation : undefined
+  return last && typeof last.path === 'string' && isStudyPath(last.path) && typeof last.query === 'string' &&
+    typeof last.key === 'string' && locationKey(parseStudyLocation(last.query)) === last.key ? last : null
+}
 
 const short = (value: string | null, limit = 200) => value && value.length <= limit ? value : null
 function dateKey(value: string | null) {
@@ -59,7 +68,7 @@ function locationKey(state: StudyLocation) { return state.board ? `board:${state
 export async function resolveStudyLocation(root: FileSystemDirectoryHandle, options: { readOnly?: boolean } = {}) {
   workspace = root; readOnly = !!options.readOnly
   const { readWorkspaceJson } = await import('./workspace-json.ts')
-  const saved = await readWorkspaceJson<{ version: number; routes: RouteCatalog }>(root, routeFile, { version: 1, routes: {} }, true)
+  const saved = await readWorkspaceJson<SavedStudyRoutes>(root, routeFile, { version: 1, routes: {} }, true)
   routes = saved?.version === 1 && saved.routes && typeof saved.routes === 'object' ? saved.routes : {}
   const state = await readWorkspaceJson<{ activeWorkspaceTabId?: string; customSubjects?: Record<string, { name: string; tabId?: string }> }>(root, 'manifests/workspace-state.json', {}, true)
   subjectNames = Object.fromEntries(Object.entries(state.customSubjects || {}).map(([id, subject]) => [id, subject.name]))
@@ -72,9 +81,15 @@ export async function resolveStudyLocation(root: FileSystemDirectoryHandle, opti
   let cached: { query?: string; key?: string } | undefined = history.state?.studyRoute?.path === path ? history.state.studyRoute : undefined
   if (!cached) { try { cached = JSON.parse(sessionStorage.getItem(`study-route:${path}`) || 'null') || undefined } catch { /* Disk catalog remains authoritative. */ } }
   const disk = routes[path]
-  const query = cached?.query && (!disk || cached.key === disk.key) ? cached.query : disk?.query
+  const query = cached?.query && disk && cached.key === disk.key ? cached.query : disk?.query
   const legacy = new URLSearchParams(location.search)
+  const resume = path === '/estudio' && !readOnly && !history.state?.studyRoute ? await readLastStudyLocation(root) : null
   if ([...legacy.keys()].some(key => locationKeys.includes(key as LocationKey))) currentQuery = location.search
+  else if (resume) {
+    currentQuery = resume.query
+    const url = new URL(location.href); url.pathname = resume.path
+    history.replaceState({ ...history.state, studyRoute: resume }, '', url)
+  }
   else if (query !== undefined) currentQuery = query
   else if (path === '/imp') currentQuery = '?importantes=1'
   else if (path === '/estudio') currentQuery = ''
@@ -124,7 +139,7 @@ export function updateStudyLocation(values: Partial<Record<LocationKey, string |
     saves = saves.catch(() => {}).then(async () => {
       const [{ readWorkspaceJson, writeWorkspaceJson }, { withWorkspaceFileLock }] = await Promise.all([import('./workspace-json.ts'), import('./workspace-file-lock.ts')])
       await withWorkspaceFileLock('study-route-catalog', async () => {
-        const latest = await readWorkspaceJson<{ version: number; routes: RouteCatalog }>(root, routeFile, { version: 1, routes: {} }, true)
+        const latest = await readWorkspaceJson<SavedStudyRoutes>(root, routeFile, { version: 1, routes: {} }, true)
         const catalog = latest.routes || {}
         const previousPath = path
         while (catalog[path] && catalog[path].key !== key) path = `${base}-${suffix++}`
@@ -136,7 +151,9 @@ export function updateStudyLocation(values: Partial<Record<LocationKey, string |
             try { sessionStorage.setItem(`study-route:${path}`, JSON.stringify(record)) } catch { /* Disk still retains the route. */ }
           }
         }
-        if (catalog[path]?.query !== record.query) await writeWorkspaceJson(root, routeFile, { version: 1, routes: { ...catalog, [path]: record } })
+        const lastLocation = { ...record, path }
+        if (catalog[path]?.query !== record.query || JSON.stringify(latest.lastLocation) !== JSON.stringify(lastLocation))
+          await writeWorkspaceJson(root, routeFile, { version: 1, routes: { ...catalog, [path]: record }, lastLocation })
       })
     })
     void saves.catch(error => window.dispatchEvent(new CustomEvent('cursado-study-route-error', { detail: String(error) })))

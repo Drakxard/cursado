@@ -14,6 +14,7 @@ import { importantTaskSnapshot } from '@/lib/important-task-link'
 import { cooperationStudyRoomId } from '@/lib/client/cooperation'
 import { startVisibleTask } from '@/lib/client/visible-task'
 import { writeStudyBoardLocation } from '@/lib/study-location'
+import { studyBoardView } from '@/lib/study-board-view'
 import { StudyTheory, type StudyTheoryControl } from './study-theory'
 
 export type StudyTopicBoardProps = {
@@ -242,10 +243,15 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
         }
         if (data.type === 'study-board:checkpoint' && typeof data.draft === 'string') {
           const revision = Number.isInteger(data.revision) ? data.revision : dirtyRevision.current
-          void save(() => persist({ draft: data.draft, report: data.report, imported: !!data.imported })).then(() => {
+          const view = studyBoardView(data.view)
+          void save(() => persist({ draft: data.draft, report: data.report, imported: !!data.imported, ...(view ? { view } : {}) })).then(() => {
             persistedRevision.current = Math.max(persistedRevision.current, revision)
             send('saved', { revision })
           }).catch(() => {})
+        }
+        if (data.type === 'study-board:view') {
+          const view = studyBoardView(data.view)
+          if (view) void save(() => persist({ view })).catch(() => {})
         }
         if (data.type === 'study-board:closed') void saveQueue.current.then(() => { if (saveError.current) { setClosing(false); return }; const action = pendingClose.current; pendingClose.current = null; setClosing(false); action?.() })
         if (data.type === 'study-board:error') { setError(data.error || 'No se pudo abrir la pizarra.'); setClosing(false) }
@@ -308,13 +314,25 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
     const stopRefresh = startVisibleTask(refreshTasks, 5000)
     const refresh = () => void refreshTasks()
     window.addEventListener('message', receive); window.addEventListener('keydown', key); window.addEventListener('focus', refresh); window.addEventListener('cursado-workspace-saved', refresh)
+    const persistCurrentView = () => {
+      // Read synchronously: a postMessage round trip can be interrupted by closing the window.
+      const child = frame.current?.contentWindow as (Window & { __cursadoCaptureStudyView?: () => unknown }) | null
+      const view = studyBoardView(child?.__cursadoCaptureStudyView?.())
+      if (view) void save(() => persist({ view })).catch(() => {})
+    }
+    const visibility = () => { if (document.visibilityState === 'hidden') persistCurrentView() }
     const beforeUnload = (event: BeforeUnloadEvent) => {
+      persistCurrentView()
       if (dirtyRevision.current > persistedRevision.current || saveError.current) { send('checkpoint'); event.preventDefault(); event.returnValue = '' }
     }
     window.addEventListener('beforeunload', beforeUnload)
+    window.addEventListener('pagehide', persistCurrentView)
+    document.addEventListener('visibilitychange', visibility)
     return () => {
       stopRefresh()
       window.removeEventListener('beforeunload', beforeUnload)
+      window.removeEventListener('pagehide', persistCurrentView)
+      document.removeEventListener('visibilitychange', visibility)
       window.removeEventListener('message', receive); window.removeEventListener('keydown', key); window.removeEventListener('focus', refresh); window.removeEventListener('cursado-workspace-saved', refresh)
     }
   }, [session, boardId, rootHandle])

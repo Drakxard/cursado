@@ -1,6 +1,20 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { addCalendarDays, calendarWeeks, calendarSegments, calendarColumns, CALENDAR_INSERTION_COLORS, nextCalendarInsertionColor, distributeCalendarText, removeCalendarTasks, retimeCalendarTask, newStudyCalendar, validCalendarDate, type StudyCalendar } from '../lib/study-calendar.ts'
+import { addCalendarDays, calendarWeeks, calendarSegments, calendarColumns, CALENDAR_INSERTION_COLORS, nextCalendarInsertionColor, distributeCalendarText, removeCalendarTasks, retimeCalendarTask, moveCalendarGroup, newStudyCalendar, validCalendarDate, type StudyCalendar } from '../lib/study-calendar.ts'
+
+test('moving any group member translates its whole timeline and clamps to both calendar edges', () => {
+  const calendar: StudyCalendar = { ...newStudyCalendar('2027-01-01'), endDate:'2027-01-20', tasks:[
+    {id:'a',title:'A',startDate:'2027-01-04',duration:2,color:'#fff',insertionId:'one'},
+    {id:'b',title:'B',startDate:'2027-01-08',duration:3,color:'#fff',insertionId:'one'},
+    {id:'other',title:'Other',startDate:'2027-01-05',duration:1,color:'#fff',insertionId:'two'},
+  ] }
+  assert.deepEqual(moveCalendarGroup(calendar,'b','2027-01-10').tasks.map(task=>[task.startDate,task.duration]), [['2027-01-06',2],['2027-01-10',3],['2027-01-05',1]])
+  assert.deepEqual(moveCalendarGroup(calendar,'b','2026-12-01').tasks.map(task=>task.startDate), ['2027-01-01','2027-01-05','2027-01-05'])
+  assert.deepEqual(moveCalendarGroup(calendar,'a','2028-01-01').tasks.map(task=>task.startDate), ['2027-01-14','2027-01-18','2027-01-05'])
+  assert.equal(moveCalendarGroup(calendar,'a','invalid'),calendar)
+  assert.equal(calendar.tasks[0]!.startDate,'2027-01-04')
+  assert.equal(distributeCalendarText(calendar,'A\nB','2027-01-01',5,()=>crypto.randomUUID()).tasks[1]!.startDate,'2027-01-06')
+})
 
 test('manual entries stack separately from scheduled tasks on the same date', () => {
   const calendar: StudyCalendar = { ...newStudyCalendar('2027-01-04'), endDate: '2027-01-10', tasks: [

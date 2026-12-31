@@ -1,4 +1,5 @@
 import * as Y from 'yjs'
+import { rememberStudyBoardView, studyBoardView, type StudyBoardView } from '../../../../lib/study-board-view'
 import { addObject, objectsMap, orderArray, type BoardObject, type TextRun } from '@komuboard/shared'
 import type YProvider from 'y-partyserver/provider'
 import type { BoardCanvas } from './canvas'
@@ -59,6 +60,7 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
     return dispose
   }
   document.body.classList.add('study-embedded')
+  const viewRoomId = params.get('room') || boardId
   onDocument('wheel', event => {
     const target = event.target instanceof Element ? event.target : null
     const bar = target?.closest('.dock,.draw-bar,.sticky-bar,.shape-menu,.zoombar,.text-bar')
@@ -116,7 +118,29 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
     readImage(id)
   }, true)
   let revision = 0, savedRevision = 0
-  const checkpoint = () => { if (checkpointTimer) clearTimeout(checkpointTimer); checkpointTimer = undefined; send('checkpoint', { draft: encode(Y.encodeStateAsUpdate(doc)), report, revision, imported: !!doc.getMap('study-migration').get('complete') }) }
+  let lastView: StudyBoardView | null = null, viewTimer: ReturnType<typeof setTimeout> | undefined
+  const captureView = () => {
+    const view = canvas.captureStudyView()
+    if (!lastView || view.x !== lastView.x || view.y !== lastView.y || view.zoom !== lastView.zoom) {
+      lastView = { ...view, updatedAt: Date.now() }
+      rememberStudyBoardView(viewRoomId, lastView)
+    }
+    return lastView
+  }
+  const captureWindow = window as Window & { __cursadoCaptureStudyView?: () => StudyBoardView | null }
+  const captureForClose = () => initialized ? captureView() : null
+  captureWindow.__cursadoCaptureStudyView = captureForClose
+  cleanups.push(() => {
+    if (viewTimer) clearTimeout(viewTimer)
+    if (captureWindow.__cursadoCaptureStudyView === captureForClose) delete captureWindow.__cursadoCaptureStudyView
+  })
+  onBoard('board-view-changed', () => {
+    if (!initialized) return
+    captureView()
+    if (viewTimer) clearTimeout(viewTimer)
+    viewTimer = setTimeout(() => { viewTimer = undefined; send('view', { view: captureView() }) }, 200)
+  })
+  const checkpoint = () => { if (checkpointTimer) clearTimeout(checkpointTimer); checkpointTimer = undefined; send('checkpoint', { draft: encode(Y.encodeStateAsUpdate(doc)), report, revision, view: captureView(), imported: !!doc.getMap('study-migration').get('complete') }) }
   onWindow('beforeunload', event => {
     if (!initialized) return
     canvas.finishStudyEdits(); checkpoint()
@@ -296,6 +320,8 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
       if (lifetime.signal.aborted) return
       doc.transact(() => { ensureCalendarTextBlocks(doc); reflowCalendarTextBlocks(doc) }, 'study-migration')
       canvas.repairBranchOverlaps()
+      const view = studyBoardView(data.view)
+      if (view) { lastView = view; canvas.restoreStudyView(view); rememberStudyBoardView(viewRoomId, view) }
       document.getElementById('board')!.inert = false
       initialized = true; send('ready', { report, converterVersion: STUDY_CONVERTER_VERSION }); checkpoint(); emitPins()
     } catch (error) { send('error', { error: String(error) }) }

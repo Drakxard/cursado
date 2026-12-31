@@ -2397,8 +2397,13 @@ export class BoardCanvas {
     return this.viewport.worldViewport();
   }
   restoreStudyView(camera: { x: number; y: number; zoom: number }): void {
-    if ([camera.x, camera.y, camera.zoom].every(Number.isFinite) && camera.zoom > 0)
+    if ([camera.x, camera.y, camera.zoom].every(Number.isFinite) && camera.zoom > 0) {
       this.viewport.applyTransform(this.viewport.clamp(camera.zoom), { x: camera.x, y: camera.y });
+      this.stage.container().dispatchEvent(new Event('board-view-restored'));
+    }
+  }
+  captureStudyView(): { x: number; y: number; zoom: number } {
+    return { x: this.stage.x(), y: this.stage.y(), zoom: this.viewport.scale() }
   }
   captureStudyReviewView() {
     const view = this.worldViewport()

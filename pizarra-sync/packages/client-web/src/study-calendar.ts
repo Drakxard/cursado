@@ -1,7 +1,7 @@
 import type * as Y from 'yjs'
 import { objectsMap, addText, deleteObject, deleteObjects, readObject, type TextObject } from '@komuboard/shared'
 import {
-  CALENDAR_WEEKDAYS, addCalendarDays, calendarDayDistance, calendarWeeks, calendarSegments, calendarColumns, distributeCalendarText, removeCalendarTasks, retimeCalendarTask,
+  CALENDAR_WEEKDAYS, addCalendarDays, calendarDayDistance, calendarWeeks, calendarSegments, calendarColumns, distributeCalendarText, removeCalendarTasks, retimeCalendarTask, retimeCalendarGroup, moveCalendarGroup,
   localCalendarDate, newStudyCalendar, nextCalendarInsertionColor, validCalendarDate, type StudyCalendar, type CalendarDuration,
 } from '../../../../lib/study-calendar'
 import './study-calendar.css'
@@ -9,6 +9,7 @@ import { SWATCHES } from './palette'
 
 const MONTHS = ['ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO', 'JULIO', 'AGOSTO', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE']
 const CALENDAR_ENTRY_HEIGHT = 36
+const GROUP_APPEARANCE = ['shape', 'shapeSvg', 'shapeViewBox', 'borderStyle', 'borderColor'] as const
 const element = <K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') => {
   const el = document.createElement(tag); el.className = className; el.textContent = text; return el
 }
@@ -199,24 +200,89 @@ export function showCalendarCreator(onCreate: (calendar: StudyCalendar) => void)
   render(); date.focus(); return close
 }
 
-export function chooseCalendarDuration(calendar: StudyCalendar, onPick: (duration: CalendarDuration, startDate: string) => void, onCancel: () => void): () => void {
-  const dialog = modal('¿Cada cuántos días colocar los temas?')
-  const cancel = () => { dialog.close(); onCancel() }
-  dialog.onCancel(cancel)
-  const controls = element('div', 'study-calendar-controls')
-  dialog.panel.append(element('p', '', 'Cada línea del texto se coloca como un tema, en orden.'))
-  const dateLabel = element('label', '', 'Empezar desde '), date = element('input')
-  date.type = 'date'; date.min = [calendar.startDate, localCalendarDate()].sort().at(-1)!; date.max = calendar.endDate; date.value = date.min
-  dateLabel.append(date); controls.append(dateLabel)
+export function chooseCalendarDuration(host: HTMLElement, calendar: StudyCalendar, onPick: (duration: CalendarDuration, startDate: string) => void, onCancel: () => void): () => void {
+  const pop = element('div', 'ctb-pop study-calendar-schedule')
+  pop.setAttribute('role', 'toolbar'); pop.setAttribute('aria-label', 'Distribuir temas')
+  const hint = element('span', 'study-calendar-schedule-hint', 'Cada cuántos días')
+  hint.setAttribute('role', 'status')
+  pop.append(hint)
+  const minimum = [calendar.startDate, localCalendarDate()].sort().at(-1)!
+  let duration: number | null = null, closed = false, highlighted: HTMLElement | null = null
   const picks: HTMLButtonElement[] = []
-  const validate = () => picks.forEach(pick => { pick.disabled = !validCalendarDate(date.value) || date.value < date.min || date.value > date.max })
-  for (const duration of [1, 2, 3] as const) {
-    const pick = button(`${duration}d`, () => { validate(); if (pick.disabled) return; dialog.close(); onPick(duration, date.value) })
-    pick.title = duration === 1 ? 'Colocar un tema por día' : `Colocar un tema cada ${duration} días`
-    picks.push(pick); controls.append(pick)
+  const custom = element('input'); custom.type = 'number'; custom.min = '1'; custom.max = '365'; custom.value = '1'
+  custom.setAttribute('aria-label', 'Días por tema')
+  const selectDuration = (days: number) => {
+    if (!Number.isInteger(days) || days < 1 || days > 365) {
+      duration = null; hint.textContent = 'Cada cuántos días'; host.classList.remove('calendar-picking-start')
+      for (const pick of picks) pick.setAttribute('aria-pressed', 'false')
+      return
+    }
+    duration = days; custom.value = String(days)
+    for (const pick of picks) pick.setAttribute('aria-pressed', String(pick.dataset.days === String(days)))
+    hint.textContent = 'Desde: tocá un día'
+    host.classList.add('calendar-picking-start')
+    position()
   }
-  date.oninput = validate; date.onchange = validate; validate()
-  controls.append(button('Cancelar', cancel)); dialog.panel.append(controls); controls.querySelector('button')?.focus()
+  for (const days of [1, 2, 3]) {
+    const pick = button(`${days}d`, () => selectDuration(days))
+    pick.dataset.days = String(days); pick.setAttribute('aria-pressed', 'false')
+    picks.push(pick); pop.append(pick)
+  }
+  custom.oninput = custom.onchange = () => selectDuration(Number(custom.value)); pop.append(custom)
+  const previous = [...host.querySelectorAll<HTMLElement>('.study-calendar-day[data-in-range="true"]')].map(cell => {
+    const attributes = ['role', 'tabindex', 'aria-label'].map(name => [name, cell.getAttribute(name)] as const)
+    if (cell.dataset.calendarDate! >= minimum) {
+      cell.setAttribute('role', 'button'); cell.tabIndex = 0; cell.setAttribute('aria-label', `Empezar el ${cell.dataset.calendarDate}`)
+    }
+    return { cell, attributes }
+  })
+  const close = () => {
+    if (closed) return
+    closed = true; pop.remove(); host.classList.remove('calendar-picking-start'); highlighted?.classList.remove('calendar-start-target')
+    for (const { cell, attributes } of previous) for (const [name, value] of attributes) {
+      if (value === null) cell.removeAttribute(name); else cell.setAttribute(name, value)
+    }
+    document.removeEventListener('pointerdown', down, true); document.removeEventListener('pointermove', move, true)
+    document.removeEventListener('keydown', key, true); document.removeEventListener('board-view-changed', position, true)
+    window.removeEventListener('resize', position)
+  }
+  const cancel = () => { close(); onCancel() }
+  const pickDate = (cell: HTMLElement | null) => {
+    const date = cell?.dataset.calendarDate
+    if (duration === null || !date || date < minimum || date > calendar.endDate) return false
+    close(); onPick(duration, date); return true
+  }
+  const cellAt = (event: PointerEvent) => [...host.querySelectorAll<HTMLElement>('.study-calendar-day[data-in-range="true"]')].find(cell => {
+    const rect = cell.getBoundingClientRect()
+    return event.clientX >= rect.left && event.clientX < rect.right && event.clientY >= rect.top && event.clientY < rect.bottom
+  }) || null
+  const down = (event: PointerEvent) => {
+    if (pop.contains(event.target as Node) || event.button !== 0 || duration === null) return
+    const cell = cellAt(event)
+    if (cell && cell.dataset.calendarDate! >= minimum) { event.preventDefault(); event.stopImmediatePropagation(); pickDate(cell) }
+  }
+  const move = (event: PointerEvent) => {
+    if (!host.isConnected) { cancel(); return }
+    highlighted?.classList.remove('calendar-start-target')
+    highlighted = duration === null ? null : cellAt(event)
+    if (highlighted && highlighted.dataset.calendarDate! >= minimum) highlighted.classList.add('calendar-start-target')
+  }
+  const key = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); cancel() }
+    else if (duration !== null && ['Enter', ' '].includes(event.key) && host.contains(event.target as Node)) {
+      const cell = (event.target as Element).closest<HTMLElement>('.study-calendar-day')
+      if (pickDate(cell)) { event.preventDefault(); event.stopImmediatePropagation() }
+    }
+  }
+  const position = () => {
+    const rect = host.getBoundingClientRect()
+    pop.style.left = `${Math.max(8, Math.min(rect.left + 135 * (Number(host.dataset.layoutScale) || 1), window.innerWidth - pop.offsetWidth - 8))}px`
+    pop.style.top = `${Math.max(8, Math.min(rect.top - pop.offsetHeight - 12, window.innerHeight - pop.offsetHeight - 8))}px`
+  }
+  pop.append(button('Cancelar', cancel)); document.body.append(pop); position()
+  document.addEventListener('pointerdown', down, true); document.addEventListener('pointermove', move, true)
+  document.addEventListener('keydown', key, true); document.addEventListener('board-view-changed', position, true)
+  window.addEventListener('resize', position); picks[0]?.focus({ preventScroll: true })
   return cancel
 }
 
@@ -365,6 +431,11 @@ export function ensureCalendarTextBlocks(doc: Y.Doc) {
     const tasks = calendar.tasks.map(task => {
       const previous = task.blockIds?.map(textId => objects.get(textId)).find(Boolean)
       const template = previous ? readObject(previous) : null
+      const appearance: Partial<TextObject> = {}
+      for (const key of GROUP_APPEARANCE) {
+        const value = task.appearance && key in task.appearance ? task.appearance[key] : template?.type === 'text' ? template[key] : undefined
+        if (value !== undefined) (appearance as Record<string, unknown>)[key] = value === null ? undefined : value
+      }
       const ids: string[] = []
       for (const week of calendarWeeks(calendar, calendar.startDate)) {
         const textId = blockId(id, task.id, week), position = positions.get(textId)
@@ -372,7 +443,7 @@ export function ensureCalendarTextBlocks(doc: Y.Doc) {
         ids.push(textId)
         if (!objects.has(textId)) addText(doc, {
           ...(template?.type === 'text' ? template : {}),
-          id: textId, type: 'text', ...position, shape: 'rectangle', borderStyle: 'none', bg: task.color,
+          id: textId, type: 'text', ...position, shape: 'rectangle', borderStyle: 'none', ...appearance, bg: task.color,
           runs: template?.type === 'text' ? template.runs : [{ text: task.title, ...(task.bold ? { bold: true } : {}), ...(task.italic ? { italic: true } : {}) }], fontFamily: task.fontFamily || 'Arial', fontSize: task.fontSize || 20,
           align: 'center', authorId: host.authorId,
           study: { ...(template?.type === 'text' ? template.study : {}), kind: 'calendar-task', calendarId: id, taskId: task.id, calendarWeek: week },
@@ -505,6 +576,52 @@ export function commitCalendarTaskDuration(doc: Y.Doc, textId: string, duration:
   return calendarTaskSelection(doc, context.host.id, context.task.id)
 }
 
+export function commitCalendarGroupDuration(doc: Y.Doc, textId: string, duration: number) {
+  const context = calendarTaskContext(doc, textId)
+  if (!context || context.host.locked || context.block.get('locked')) return
+  const original = withCalendarGroups(context.calendar, context.host.id)
+  const calendar = retimeCalendarGroup(original, context.task.id, duration)
+  if (calendar !== original) doc.transact(() => {
+    context.map.set('study', { ...context.host.study, calendar })
+    ensureCalendarTextBlocks(doc); reflowCalendarTextBlocks(doc)
+  })
+  return calendarTaskSelection(doc, context.host.id, context.task.id)
+}
+
+export function previewCalendarGroupMove(doc: Y.Doc, textId: string, date: string, host: HTMLElement) {
+  const context = calendarTaskContext(doc, textId)
+  if (!context || context.host.locked || context.block.get('locked')) return null
+  const calendar = moveCalendarGroup(withCalendarGroups(context.calendar, context.host.id), context.task.id, date)
+  for (const block of host.parentElement?.querySelectorAll<HTMLElement>('[data-calendar-task]') || []) {
+    const link = objectsMap(doc).get(block.dataset.id!)?.get('study') as CalendarBlock | undefined
+    if (link?.calendarId === context.host.id) block.style.display = 'none'
+  }
+  paintCalendar(host, { ...calendar, tasks: calendar.tasks.map(({ blockIds, ...task }) => task) }, context.host.width)
+  host.querySelectorAll<HTMLElement>('.study-calendar-task').forEach(block => {
+    if (block.dataset.taskId === context.task.id) block.classList.add('calendar-moving-task')
+  })
+  return calendar
+}
+
+export function commitCalendarGroupMove(doc: Y.Doc, textId: string, date: string) {
+  const context = calendarTaskContext(doc, textId)
+  if (!context || context.host.locked || context.block.get('locked')) return
+  const original = withCalendarGroups(context.calendar, context.host.id)
+  const group = original.tasks.find(task => task.id === context.task.id)!.insertionId
+  const calendar = moveCalendarGroup(original, context.task.id, date)
+  if (calendar !== original) doc.transact(() => {
+    context.map.set('study', { ...context.host.study, calendar })
+    for (const task of calendar.tasks) if (task.id === context.task.id || task.insertionId === group) {
+      for (const id of task.blockIds || []) {
+        const block = objectsMap(doc).get(id), link = block?.get('study') as CalendarBlock | undefined
+        if (block && link) block.set('study', { ...link, offsetX: 0, offsetY: 0 })
+      }
+    }
+    ensureCalendarTextBlocks(doc); reflowCalendarTextBlocks(doc)
+  })
+  return calendarTaskSelection(doc, context.host.id, context.task.id)
+}
+
 /** A selected task's right handle changes scheduled days, with an immediate visual reflow. */
 export function beginCalendarTaskDurationResize(event: PointerEvent, host: HTMLElement, doc: Y.Doc, textId: string,
   finish: () => void, report: (days: number) => void): () => void {
@@ -622,16 +739,26 @@ export function synchronizeCalendarTextBlocks(doc: Y.Doc, events: Y.YEvent<Y.Map
       }))
       for (const task of original.tasks) if (removed.has(task.id)) deleteObjects(doc, task.blockIds || [])
       const groupColors = new Map<string, string>()
+      const groupAppearance = new Map<string, NonNullable<StudyCalendar['tasks'][number]['appearance']>>()
       for (const task of calendar.tasks) if (task.insertionId) {
         const edited = task.blockIds?.find(textId => fields.get(textId)?.has('bg'))
         const color = edited ? objects.get(edited)?.get('bg') : undefined
         if (typeof color === 'string') groupColors.set(task.insertionId, color)
+        for (const textId of task.blockIds || []) {
+          const changed = fields.get(textId), block = objects.get(textId)
+          if (!changed || !block) continue
+          for (const key of GROUP_APPEARANCE) if (changed.has(key) || changed.has('shape') && (key === 'shapeSvg' || key === 'shapeViewBox')) {
+            const patch = groupAppearance.get(task.insertionId) || {}
+            patch[key] = block.has(key) ? String(block.get(key)) : null
+            groupAppearance.set(task.insertionId, patch)
+          }
+        }
       }
       const tasks = calendar.tasks.flatMap(task => {
         const edited = task.blockIds?.find(textId => fields.get(textId)?.size)
         const block = edited ? objects.get(edited) : undefined, changed = edited ? fields.get(edited)! : new Set<string>()
         if (!block) return [task]
-        const styleFields = ['runs', 'fontSize', 'fontFamily', 'align', 'bg', 'borderStyle', 'borderColor', 'shape']
+        const styleFields = ['runs', 'fontSize', 'fontFamily', 'align', 'bg', ...GROUP_APPEARANCE]
         if (styleFields.some(key => changed.has(key))) {
           for (const textId of task.blockIds || []) {
             const sibling = objects.get(textId)
@@ -650,12 +777,18 @@ export function synchronizeCalendarTextBlocks(doc: Y.Doc, events: Y.YEvent<Y.Map
         return [task]
       }).map(task => {
         const color = task.insertionId ? groupColors.get(task.insertionId) : undefined
-        if (!color) return task
+        const appearance = task.insertionId ? groupAppearance.get(task.insertionId) : undefined
+        if (!color && !appearance) return task
         for (const textId of task.blockIds || []) {
           const block = objects.get(textId)
-          if (block && block.get('bg') !== color) block.set('bg', color)
+          if (block && color && block.get('bg') !== color) block.set('bg', color)
+          if (block && appearance) for (const key of GROUP_APPEARANCE) if (key in appearance) {
+            const value = appearance[key]
+            if (value === null) block.delete(key)
+            else if (block.get(key) !== value) block.set(key, value)
+          }
         }
-        return task.color === color ? task : { ...task, color }
+        return { ...task, ...(color ? { color } : {}), ...(appearance ? { appearance: { ...task.appearance, ...appearance } } : {}) }
       })
       if (!same(tasks, original.tasks)) map.set('study', { ...host.study, calendar: { ...calendar, tasks } })
       if (arrangements.length) {

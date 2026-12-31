@@ -8,6 +8,18 @@ import { openStudyBoard, saveStudyBoard, confirmStudyMigration } from '../lib/st
 const snapshot = (boardId = 'example'): LegacyStudyBoard => ({ version: 1, boardId, name: 'Example', assets: {}, content: { strokes: [{ points: [{ x: 12, y: 20 }, { x: 40, y: 80 }], color: '#ff0000', width: 3 }], texts: [{ id: 'a', text: 'Trabajado', x: 30, y: 40, fontSize: 24, color: '#000000' }], media: [], shapes: [], camera: { x: 3, y: 7, zoom: 2 } } })
 const upload = async () => 'images/example.png'
 
+test('board views travel with the folder and older saves cannot overwrite the latest camera', async () => {
+  const a = memoryWorkspace(), b = memoryWorkspace()
+  await openStudyBoard(a.root, 'view-test'); await openStudyBoard(b.root, 'view-test')
+  const view = { x: -1250, y: 425, zoom: .33, updatedAt: 200 }
+  await saveStudyBoard(a.root, 'view-test', { view })
+  await saveStudyBoard(a.root, 'view-test', { view: { ...view, x: 999, updatedAt: 100 } })
+  assert.deepEqual((await openStudyBoard(a.root, 'view-test')).record.view, view)
+  assert.equal((await openStudyBoard(b.root, 'view-test')).record.view, undefined)
+  await saveStudyBoard(a.root, 'view-test', { view: { ...view, zoom: NaN, updatedAt: 300 } })
+  assert.deepEqual((await openStudyBoard(a.root, 'view-test')).record.view, view)
+})
+
 test('legacy file attachments migrate as downloadable originals instead of images', async () => {
   const source = snapshot()
   source.content.media = [{ id: 'file', kind: 'file', name: 'plan.xlsx', assetId: 'asset', mimeType: 'application/octet-stream', x: 12, y: 34, width: 280, height: 76 }]

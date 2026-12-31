@@ -15,6 +15,8 @@ const bundle = await build({ stdin: { resolveDir: process.cwd(), contents: `
   import {ImportantBoardAssignment} from './components/important-board-assignment';
   import ImportantProgressView from './components/important-progress-view';
   import {NativeWorkspaceProvider} from './components/local-workspace-provider';
+  import {HomeChoices} from './components/home-choices';
+  import {persistWorkspaceHandle} from './lib/local-workspace-client';
   import {cooperationState} from './lib/client/cooperation';
   const fs=await navigator.storage.getDirectory();
   const dir=await(await fs.getDirectoryHandle('progreso',{create:true})).getDirectoryHandle('pizarras',{create:true});
@@ -23,6 +25,8 @@ const bundle = await build({ stdin: { resolveDir: process.cwd(), contents: `
   const persistentStudy=children=><NativeWorkspaceProvider rootHandle={fs}><StudyImportantTasks>{children}</StudyImportantTasks></NativeWorkspaceProvider>;
   window.openNamedBoard=(id,week)=>root.render(persistentStudy(<TopicBoardOverlay key={id} boardId={id} name="Base de Datos · temas" cooperationWeekNumber={week} rootHandle={fs} onClose={()=>root.render(persistentStudy(<button onClick={()=>window.openPersistentBoard()}>Abrir pizarra</button>))}/>));
   window.openPersistentBoard=()=>window.openNamedBoard('route-first',4);
+  window.rememberFolder=()=>persistWorkspaceHandle(fs);
+  window.openLauncher=()=>root.render(<HomeChoices/>);
   window.openPagesBoard=()=>root.render(<TopicBoardOverlay boardId="pages-regression" name="Pages regression" rootHandle={fs} onClose={()=>root.render(null)} />);
   window.delegateBoard=()=>root.render(<StudyBoardNavigationContext.Provider value={reference=>{window.delegatedBoard=reference}}><TopicBoardOverlay boardId="target" name="Destino" rootHandle={fs} onClose={()=>{}} /></StudyBoardNavigationContext.Provider>);
   window.read=async path=>{let directory=fs;const parts=path.split('/');for(const part of parts.slice(0,-1))directory=await directory.getDirectoryHandle(part);return JSON.parse(await(await(await directory.getFileHandle(parts.at(-1))).getFile()).text())};
@@ -48,9 +52,10 @@ const bundle = await build({ stdin: { resolveDir: process.cwd(), contents: `
     if(id==='upload-failure'){for(let i=0;i<3;i++){content.media.push({id:'image-'+i,kind:'image',assetId:'asset-'+i,x:90+i*120,y:210,width:100,height:100});assets['asset-'+i]='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='}}
     const writer=await(await dir.getFileHandle(id+'.json',{create:true})).createWritable();await writer.write(JSON.stringify({version:1,boardId:id,name:id,content,assets}));await writer.close();
   }
-  if(new URLSearchParams(location.search).has('persist'))root.render(persistentStudy(<button onClick={()=>window.openPersistentBoard()}>Abrir pizarra</button>));
+  if(location.pathname==='/')window.openLauncher();
+  else if(new URLSearchParams(location.search).has('persist')||location.pathname==='/estudio'||location.pathname==='/imp'||location.pathname.startsWith('/pizarra/'))root.render(persistentStudy(<button onClick={()=>window.openPersistentBoard()}>Abrir pizarra</button>));
   else if(!new URLSearchParams(location.search).has('defer'))window.openBoard(new URLSearchParams(location.search).get('board')||'first');
-`, loader: 'tsx' }, loader: { '.css': 'empty' }, jsx: 'automatic', bundle: true, format: 'esm', write: false })
+`, loader: 'tsx' }, loader: { '.css': 'empty', '.module.css': 'empty' }, jsx: 'automatic', bundle: true, format: 'esm', write: false })
 
 async function fixture(context) {
   await context.grantPermissions(['local-network-access'])
@@ -135,9 +140,12 @@ test('calendar add menu creates a preview and real pointer scheduling supports C
   await expect(frame.locator('.calendar-drop-target')).toHaveCount(1)
   await expect(frame.locator('.study-calendar-day.calendar-drop-target')).toHaveCount(0)
   await page.mouse.up()
-  await expect(frame.getByLabel('Empezar desde')).toHaveValue('2026-12-31')
-  await frame.getByLabel('Empezar desde').fill('2027-01-03')
+  await expect(frame.getByRole('toolbar', { name: 'Distribuir temas' })).toBeVisible()
+  await expect(frame.locator('.study-calendar-backdrop')).toHaveCount(0)
   await frame.getByRole('button', { name: '3d', exact: true }).click()
+  assert.ok((await frame.getByRole('toolbar',{name:'Distribuir temas'}).boundingBox()).height<80)
+  await page.screenshot({path:'test-results/study-calendar/scheduling-compact.png'})
+  await frame.getByRole('button', { name: 'Empezar el 2027-01-03', exact: true }).click()
   await expect(frame.getByRole('alert')).toContainText('Queda 1 línea')
   const tasks = () => frame.evaluate(id => window.__komuboard.doc.getMap('objects').get(id).get('study').calendar.tasks, calendarId)
   assert.equal((await tasks()).length, 3)
@@ -339,6 +347,54 @@ test('calendar groups retime live, share colors, and keep deletion on the shifte
   assert.deepEqual(await tasks(),saved)
   await expect(frame.locator('[data-id="calendar-group"] .study-calendar-heading [data-weekday="0"]')).toHaveCSS('background-color','rgb(18, 52, 86)')
   assert.deepEqual(errors,[])
+})
+
+test('calendar dragging a task reschedules its entire group live with cancel, undo and persistence', { timeout: 90000 }, async t => {
+  const {page,errors}=await pageRegression(t,'calendar-group-move')
+  await page.clock.install({time:new Date('2026-12-30T15:00:00Z')})
+  await page.goto(origin+'/study-fixture?board=calendar-group-move');await loaded(page)
+  let frame=engine(page)
+  await frame.evaluate(()=>{
+    const {doc,canvas}=window.__komuboard,objects=doc.getMap('objects'),map=new objects.constructor()
+    doc.transact(()=>{
+      const calendar={startDate:'2026-12-31',endDate:'2027-01-31',weekdayColors:['#61d36b','#dfccfc','#f9bfeb','#ffe1c5','#fac6c2','#b3b3b3','#747474'],completionIcon:'cross',tasks:[
+        {id:'a',title:'Primero',startDate:'2027-01-04',duration:1,color:'#deebff',insertionId:'one'},
+        {id:'b',title:'Segundo',startDate:'2027-01-05',duration:1,color:'#deebff',insertionId:'one'},
+        {id:'c',title:'Tercero',startDate:'2027-01-10',duration:2,color:'#deebff',insertionId:'one'},
+        {id:'other',title:'Otro grupo',startDate:'2027-01-08',duration:1,color:'#d5f1df',insertionId:'two'},
+      ]}
+      for(const [key,value]of Object.entries({id:'move-calendar',type:'text',x:280,y:90,width:1031,runs:[{text:'Calendario'}],fontFamily:'Arial',fontSize:20,align:'center',authorId:'test',study:{kind:'calendar',calendar}}))map.set(key,value)
+      objects.set('move-calendar',map);doc.getArray('order').push(['move-calendar'])
+    })
+    canvas.setTool('select');canvas.restoreStudyView({x:0,y:0,zoom:1});canvas.undoManager.clear()
+  })
+  const tasks=()=>frame.evaluate(()=>window.__komuboard.doc.getMap('objects').get('move-calendar').get('study').calendar.tasks)
+  const original=await tasks(),id=original.find(task=>task.id==='b').blockIds[0]
+  const drag=async date=>{
+    await frame.evaluate(id=>window.__komuboard.canvas.selectById(id),id)
+    const from=await frame.locator(`.komu-text[data-id="${id}"]`).boundingBox(),to=await frame.locator(`[data-id="move-calendar"] [data-calendar-date="${date}"]`).boundingBox()
+    await page.mouse.move(from.x+from.width/2,from.y+from.height/2);await page.mouse.down()
+    await page.mouse.move(to.x+to.width/2,to.y+to.height/2,{steps:8})
+  }
+  await drag('2027-01-07')
+  assert.deepEqual(await tasks(),original)
+  const preview=await frame.locator('.study-calendar-task[data-task-id="a"]').boundingBox(),wednesday=await frame.locator('[data-calendar-date="2027-01-06"]').boundingBox()
+  assert.ok(Math.abs(preview.x-wednesday.x)<1)
+  await expect(frame.locator('.komu-connector-dot:visible')).toHaveCount(0)
+  await mkdir('test-results/study-calendar',{recursive:true});await page.screenshot({path:'test-results/study-calendar/group-move-live.png'})
+  await page.keyboard.press('Escape');await page.mouse.up()
+  assert.deepEqual(await tasks(),original)
+  await expect(frame.locator('.study-calendar-task[data-task-id]')).toHaveCount(0)
+  await drag('2027-01-07');await page.mouse.up()
+  assert.deepEqual((await tasks()).map(task=>[task.id,task.startDate]),[['a','2027-01-06'],['b','2027-01-07'],['c','2027-01-12'],['other','2027-01-08']])
+  assert.equal((await tasks()).find(task=>task.id==='c').blockIds.length,1)
+  assert.equal(await frame.evaluate(()=>window.__komuboard.canvas.undoManager.undoStack.length),1)
+  await frame.locator('body').press('Control+z');assert.deepEqual(await tasks(),original)
+  await frame.locator('body').press('Control+Shift+z')
+  const saved=await tasks()
+  await page.getByRole('button',{name:'Volver a Estudio',exact:true}).click();await expect(page.locator('iframe')).toHaveCount(0)
+  await page.evaluate(()=>window.openBoard('calendar-group-move'));await loaded(page);frame=engine(page)
+  assert.deepEqual(await tasks(),saved);assert.deepEqual(errors,[])
 })
 
 test('calendar keeps freely resized tasks and a reusable inline entry below each date', { timeout: 90000 }, async t => {
@@ -1931,6 +1987,42 @@ test('study URL reload restores the current nested board and closing clears its 
   assert.deepEqual(errors, [])
 })
 
+test('workspace resumes the last board and camera from the launcher without browser view caches', { timeout: 90000 }, async t => {
+  const browser=await chromium.launch({channel:process.env.CI?undefined:'chrome'});t.after(()=>browser.close())
+  const context=await browser.newContext({viewport:{width:1440,height:1000}});await fixture(context)
+  await context.addInitScript(()=>{window.__komuboardAutoFit=true})
+  await context.route(new RegExp('^'+origin+'/(?:estudio|imp|pizarra/[^/]+/[^/]+/[^/?]+)?(?:\\?|$)'),route=>route.fulfill({contentType:'text/html',body:'<style>body{margin:0}.fixed{position:fixed}.absolute{position:absolute}.inset-0{inset:0}.flex{display:flex}.h-full{height:100%}.w-full{width:100%}iframe{border:0}</style><div id="root"></div><script type="module" src="/study-parent.js"></script>'}))
+  let page=await context.newPage();const errors=[]
+  page.on('pageerror',error=>errors.push(error.message))
+  await page.goto(origin+'/estudio?persist=1')
+  await page.getByRole('button',{name:'Abrir pizarra',exact:true}).click();await loaded(page,'route-first')
+  await page.evaluate(()=>window.rememberFolder())
+  const camera={x:-1425,y:318,zoom:.33}
+  await engine(page).evaluate(camera=>window.__komuboard.canvas.restoreStudyView(camera),camera)
+  await expect.poll(()=>page.evaluate(async()=>{try{return(await window.read('progreso/pizarra-sync/route-first.json')).view?.x}catch{return null}})).toBe(camera.x)
+  await expect.poll(()=>page.evaluate(async()=>{try{return(await window.read('progreso/rutas-estudio.json')).lastLocation?.key}catch{return null}})).toBe('board:route-first')
+  await page.evaluate(()=>{localStorage.clear();sessionStorage.clear()})
+  await page.close()
+  page=await context.newPage();page.on('pageerror',error=>errors.push(error.message))
+  await page.goto(origin+'/study-fixture?defer=1');await page.evaluate(()=>localStorage.clear())
+  await page.goto(origin+'/');await loaded(page,'route-first')
+  await expect.poll(()=>engine(page).evaluate(()=>window.__komuboard.canvas.captureStudyView())).toEqual(camera)
+  assert.equal(new URL(page.url()).pathname,'/pizarra/base-de-datos/4/temas')
+  // Closing during the final debounce retains the exact camera synchronously.
+  const finalView={x:-812,y:-400,zoom:.75}
+  await engine(page).evaluate(view=>window.__komuboard.canvas.restoreStudyView(view),finalView)
+  await page.evaluate(()=>window.dispatchEvent(new Event('beforeunload')))
+  await page.close()
+  page=await context.newPage();page.on('pageerror',error=>errors.push(error.message))
+  await page.goto(origin+'/estudio');await loaded(page,'route-first')
+  await expect.poll(()=>engine(page).evaluate(()=>window.__komuboard.canvas.captureStudyView())).toEqual(finalView)
+  // Explicit Home navigation stays at the launcher once, without erasing the saved board.
+  await page.evaluate(()=>sessionStorage.setItem('study-show-home-once','1'))
+  await page.goto(origin+'/');await expect(page.getByRole('navigation',{name:'Elegir aplicación'})).toBeVisible()
+  assert.equal(new URL(page.url()).pathname,'/')
+  assert.deepEqual(errors,[])
+})
+
 test('dense Study board composites zoom and pan frames, then restores crisp geometry and editing', { timeout: 60000 }, async t => {
   const browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome' }); t.after(() => browser.close())
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); await fixture(context)
@@ -2002,14 +2094,15 @@ test('dense Study board composites zoom and pan frames, then restores crisp geom
   await frame.evaluate(() => window.__komuboard.canvas.setTool('select'))
   await expect(layer).not.toHaveAttribute('data-camera-motion', 'true')
   await page.mouse.wheel(0, -30); await expect(layer).toHaveAttribute('data-camera-motion', 'true')
+  // Document changes stay deferred during the composited gesture; verify fresh geometry after it settles.
+  await frame.evaluate(() => window.__komuboard.doc.getMap('objects').get('dense-100').set('x', 130))
+  await expect(layer).not.toHaveAttribute('data-camera-motion', 'true')
   const updated = await frame.evaluate(() => {
-    const { canvas, doc } = window.__komuboard
-    doc.getMap('objects').get('dense-100').set('x', 130)
+    const { canvas } = window.__komuboard
     const view = canvas.worldViewport(), zoom = canvas.captureStudyReviewView().zoom
     return { left: parseFloat(document.querySelector('[data-id="dense-100"]').style.left), expected: (130 - view.x) * zoom }
   })
-  await expect(layer).not.toHaveAttribute('data-camera-motion', 'true')
-  assert.ok(Math.abs(updated.left - updated.expected) < .01)
+  assert.ok(Math.abs(updated.left - updated.expected) < .01, JSON.stringify(updated))
   assert.deepEqual(errors, [])
 })
 

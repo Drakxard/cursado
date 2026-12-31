@@ -1,6 +1,20 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readStudyLocation, studyLocationPath, studySlug, isStudyPath } from '../lib/study-location.ts'
+import { readStudyLocation, readLastStudyLocation, studyLocationPath, studySlug, isStudyPath } from '../lib/study-location.ts'
+import { memoryWorkspace } from './helpers/cooperation-filesystem.mjs'
+import { writeWorkspaceJson } from '../lib/workspace-json.ts'
+
+test('last location belongs to its folder and accepts only valid local study routes', async () => {
+  const a = memoryWorkspace(), b = memoryWorkspace()
+  const lastLocation = { path: '/pizarra/algebra/4/temas', query: 'pizarra=board-a&nombrePizarra=Temas', key: 'board:board-a' }
+  await writeWorkspaceJson(a.root, 'progreso/rutas-estudio.json', { version: 1, routes: {}, lastLocation })
+  assert.deepEqual(await readLastStudyLocation(a.root), lastLocation)
+  assert.equal(await readLastStudyLocation(b.root), null)
+  for (const last of [{ ...lastLocation, path: '//otro.example/estudio' }, { ...lastLocation, query: 'pizarra=../../otra' }]) {
+    await writeWorkspaceJson(a.root, 'progreso/rutas-estudio.json', { version: 1, routes: {}, lastLocation: last })
+    assert.equal(await readLastStudyLocation(a.root), null)
+  }
+})
 
 test('study URLs restore a subject and board together, including cooperative week zero', () => {
   const params = new URLSearchParams({ materia: 'custom-cálculo', fecha: '2026-10-30', seccion: 'theory', alcance: 'semana', pestana: 'tab-a', pizarra: 'container-123', nombrePizarra: 'Cálculo · Diagramas', materiaPizarra: 'coop-a', semanaPizarra: '0', importantes: '1' })

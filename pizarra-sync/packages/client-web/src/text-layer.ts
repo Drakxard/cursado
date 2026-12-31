@@ -1,7 +1,7 @@
 import { BranchLayer, type BranchRect } from './branch-layer';
 import { paintStudy } from "./study-render";
-import { chooseCalendarDuration, commitCalendarDrop, calendarNotice, paintCalendar, addCalendarColumnHandles, addCalendarEntryHandlers, showCalendarManualTaskInput, synchronizeCalendarTextBlocks, reflowCalendarTextBlocks, calendarTextVisible, calendarTaskContext, calendarTaskSelection, commitCalendarTaskDuration, beginCalendarTaskDurationResize, showCalendarDayColors } from './study-calendar';
-import { localCalendarDate, retimeCalendarTask } from '../../../../lib/study-calendar';
+import { chooseCalendarDuration, commitCalendarDrop, calendarNotice, paintCalendar, addCalendarColumnHandles, addCalendarEntryHandlers, showCalendarManualTaskInput, synchronizeCalendarTextBlocks, reflowCalendarTextBlocks, calendarTextVisible, calendarTaskContext, calendarTaskSelection, commitCalendarTaskDuration, commitCalendarGroupDuration, beginCalendarTaskDurationResize, showCalendarDayColors, previewCalendarGroupMove, commitCalendarGroupMove } from './study-calendar';
+import { localCalendarDate, retimeCalendarTask, retimeCalendarGroup, addCalendarDays, calendarDayDistance } from '../../../../lib/study-calendar';
 import { studyPdfRuns } from './study-pdf-link';
 import { readToolSettings, saveToolSettings } from './tool-settings';
 // src/text-layer.ts — the board's text objects as an HTML overlay (display boxes + the editor).
@@ -496,6 +496,8 @@ export class TextLayer {
   private moveState: { startX: number; startY: number; dx: number; dy: number } | null = null;
   private calendarDrop: { sourceId: string; calendarId: string } | null = null;
   private calendarDropCell: HTMLElement | null = null;
+  private calendarTaskDrop: { textId: string; calendarId: string; date: string } | null = null;
+  private calendarTaskMoveAnchor: { textId: string; calendarId: string; date: string; startDate: string; cells: { date: string; x: number; y: number; width: number; height: number }[] } | null = null;
   private calendarDialog: (() => void) | null = null;
   private calendarColumnDrag: (() => void) | null = null;
   private calendarTaskDrag: (() => void) | null = null;
@@ -3336,6 +3338,19 @@ export class TextLayer {
       if (this.objects.get(child)?.get("locked") === true) return;
     }
     this.moveState = { startX: world.x, startY: world.y, dx: 0, dy: 0 };
+    this.calendarTaskMoveAnchor = null;
+    const textId = this.selected.size === 1 ? [...this.selected][0]! : null;
+    const context = textId ? calendarTaskContext(this.opts.doc, textId) : null;
+    const calendarHost = context ? this.els.get(context.host.id) : null;
+    if (context && calendarHost && !context.host.locked) {
+      const cam = this.opts.camera(), bounds = this.opts.container.getBoundingClientRect();
+      const cells = [...calendarHost.querySelectorAll<HTMLElement>('.study-calendar-day[data-in-range="true"]')].map(cell => {
+        const rect = cell.getBoundingClientRect();
+        return { date: cell.dataset.calendarDate!, x: (rect.left - bounds.left - cam.x) / cam.scale, y: (rect.top - bounds.top - cam.y) / cam.scale, width: rect.width / cam.scale, height: rect.height / cam.scale };
+      });
+      const grabbed = cells.find(cell => world.x >= cell.x && world.x < cell.x + cell.width && world.y >= cell.y && world.y < cell.y + cell.height);
+      this.calendarTaskMoveAnchor = { textId: textId!, calendarId: context.host.id, date: grabbed?.date || context.task.startDate, startDate: context.task.startDate, cells };
+    }
     this.branchMoveIds.clear(); this.branches.folded.clear();
     this.movingAttached = this.attachedStampsOf(this.selected); // stickers ride their host live
     this.updateSelectionBar(); // hide the floating toolbar while dragging (re-shows on release)
@@ -3438,6 +3453,7 @@ export class TextLayer {
     if (!mv) return;
     mv.dx = world.x - mv.startX;
     mv.dy = world.y - mv.startY;
+    if (this.updateCalendarTaskMove(world)) return;
     if (!this.branchMoveIds.size && Math.hypot(mv.dx, mv.dy) * this.opts.camera().scale >= 3) {
       this.root.dataset.branchDrag = "true";
       for (const id of this.selected) {
@@ -3528,6 +3544,37 @@ export class TextLayer {
     this.calendarDropCell = null; this.calendarDrop = null;
   }
 
+  private clearCalendarTaskMovePreview(): void {
+    const drop = this.calendarTaskDrop;
+    if (!drop) return;
+    this.calendarTaskDrop = null;
+    delete this.root.dataset.calendarGroupMove;
+    const host = this.els.get(drop.calendarId);
+    if (host) this.paintedText.delete(host);
+    for (const [id, el] of this.els) {
+      const link = this.objects.get(id)?.get('study') as { calendarId?: string } | undefined;
+      if (link?.calendarId === drop.calendarId) el.style.display = '';
+    }
+  }
+
+  private updateCalendarTaskMove(world: { x: number; y: number }): boolean {
+    const anchor = this.calendarTaskMoveAnchor, mv = this.moveState;
+    if (!anchor || !mv || Math.hypot(mv.dx, mv.dy) * this.opts.camera().scale < 3) return false;
+    const cell = anchor.cells.find(cell => world.x >= cell.x && world.x < cell.x + cell.width && world.y >= cell.y && world.y < cell.y + cell.height);
+    const date = cell ? addCalendarDays(anchor.startDate, calendarDayDistance(anchor.date, cell.date)) : null;
+    if (!date || date === anchor.startDate) {
+      if (this.calendarTaskDrop) { this.clearCalendarTaskMovePreview(); this.render(); }
+      return false;
+    }
+    if (this.calendarTaskDrop?.date === date) return true;
+    const host = this.els.get(anchor.calendarId);
+    if (!host || !previewCalendarGroupMove(this.opts.doc, anchor.textId, date, host)) return false;
+    this.calendarTaskDrop = { textId: anchor.textId, calendarId: anchor.calendarId, date };
+    this.root.dataset.calendarGroupMove = 'true';
+    if (this.resizeEl) this.resizeEl.style.display = 'none';
+    return true;
+  }
+
   private bindCalendarColumns(host: HTMLElement, object: TextObject): void {
     addCalendarEntryHandlers(host, object, () => this.opts.canOpenLink?.() !== false, date => {
       this.calendarManualEditor?.(); this.calendarDayMenu?.(); this.commit();
@@ -3570,6 +3617,7 @@ export class TextLayer {
 
   cancelMove(): void {
     this.clearCalendarDrop();
+    this.clearCalendarTaskMovePreview(); this.calendarTaskMoveAnchor = null;
     if (!this.moveState) return;
     this.moveState = null;
     this.movingAttached.clear();
@@ -3588,6 +3636,13 @@ export class TextLayer {
   /** Commit the drag to the doc (a no-movement click is a no-op), then end the live preview. */
   endMove(): void {
     const mv = this.moveState;
+    const taskDrop = this.calendarTaskDrop;
+    if (mv && taskDrop) {
+      this.cancelMove();
+      const selected = commitCalendarGroupMove(this.opts.doc, taskDrop.textId, taskDrop.date);
+      if (selected) this.selectText(selected);
+      this.render(); this.refreshSelectionChrome(); return;
+    }
     const drop = this.calendarDrop;
     if (mv && drop && Math.hypot(mv.dx, mv.dy) > .01) {
       this.cancelMove();
@@ -3595,7 +3650,9 @@ export class TextLayer {
       const target = this.readObj(drop.calendarId);
       const calendar = target?.type === 'text' ? target.study?.calendar : undefined;
       if (!calendar) return;
-      this.calendarDialog = chooseCalendarDuration(calendar, (duration, startDate) => {
+      const host = this.els.get(drop.calendarId);
+      if (!host) return;
+      this.calendarDialog = chooseCalendarDuration(host, calendar, (duration, startDate) => {
         this.calendarDialog = null;
         const result = commitCalendarDrop(this.opts.doc, drop.sourceId, drop.calendarId, startDate, duration);
         if (result && (result.remaining.length || result.clipped)) calendarNotice(`${result.tasks.length === 1 ? 'Se asignó 1 tarea' : `Se asignaron ${result.tasks.length} tareas`} hasta la fecha final.${result.clipped ? ' La última tarea se recortó al último día.' : ''}${result.remaining.length ? ` ${result.remaining.length === 1 ? 'Queda 1 línea sin asignar' : `Quedan ${result.remaining.length} líneas sin asignar`} en el bloque original.` : ''}`);
@@ -3604,6 +3661,7 @@ export class TextLayer {
       return;
     }
     this.clearCalendarDrop();
+    this.calendarTaskMoveAnchor = null;
     this.moveState = null;
     this.movingAttached = new Set(); // the commit (translateObjects) carries the stamps in the doc
     if (mv && (Math.abs(mv.dx) >= 0.01 || Math.abs(mv.dy) >= 0.01)) {
@@ -4414,25 +4472,31 @@ export class TextLayer {
     if (handle) handle.onkeydown = null;
     if (!context || context.host.locked || context.block.get('locked')) return;
     const id = box.dataset.id!, duration = context.task.duration;
-    const change = (days: number) => {
+    const changeTask = (days: number) => {
       const next = commitCalendarTaskDuration(this.opts.doc, id, days);
       if (next) this.selectText(next);
       this.refreshSelectionChrome();
     };
+    const changeGroup = (days: number) => {
+      const next = commitCalendarGroupDuration(this.opts.doc, id, days);
+      if (next) this.selectText(next);
+      this.refreshSelectionChrome();
+    };
     const controls = document.createElement('div'); controls.className = 'study-calendar-task-duration';
-    controls.setAttribute('role', 'group'); controls.setAttribute('aria-label', 'Duración de la tarea');
-    const minus = document.createElement('button'); minus.type = 'button'; minus.textContent = '−'; minus.setAttribute('aria-label', 'Reducir un día'); minus.disabled = duration <= 1;
+    controls.setAttribute('role', 'group'); controls.setAttribute('aria-label', 'Duración del grupo'); controls.title = 'Cambiar los días de todas las tareas del grupo';
+    const minus = document.createElement('button'); minus.type = 'button'; minus.textContent = '−'; minus.setAttribute('aria-label', 'Reducir un día al grupo'); minus.disabled = duration <= 1;
     const label = document.createElement('span'); label.textContent = `${duration} ${duration === 1 ? 'día' : 'días'}`;
-    const plus = document.createElement('button'); plus.type = 'button'; plus.textContent = '+'; plus.setAttribute('aria-label', 'Extender un día');
-    plus.disabled = retimeCalendarTask(context.calendar, context.task.id, duration + 1) === context.calendar;
-    minus.onclick = () => change(duration - 1); plus.onclick = () => change(duration + 1);
+    const plus = document.createElement('button'); plus.type = 'button'; plus.textContent = '+'; plus.setAttribute('aria-label', 'Extender un día al grupo');
+    const extended = retimeCalendarGroup(context.calendar, context.task.id, duration + 1);
+    plus.disabled = extended.tasks.find(task => task.id === context.task.id)!.duration <= duration;
+    minus.onclick = () => changeGroup(duration - 1); plus.onclick = () => changeGroup(duration + 1);
     controls.onpointerdown = event => event.stopPropagation(); controls.onkeydown = event => event.stopPropagation();
     controls.append(minus, label, plus); box.append(controls);
     if (handle) {
       handle.tabIndex = 0; handle.setAttribute('role', 'slider'); handle.setAttribute('aria-label', 'Duración en días'); handle.setAttribute('aria-valuenow', String(duration));
       handle.title = 'Arrastrá para extender o reducir los días de esta tarea';
       handle.onkeydown = event => {
-        if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') { event.preventDefault(); event.stopPropagation(); change(duration + (event.key === 'ArrowRight' ? 1 : -1)); }
+        if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') { event.preventDefault(); event.stopPropagation(); changeTask(duration + (event.key === 'ArrowRight' ? 1 : -1)); }
       };
     }
   }

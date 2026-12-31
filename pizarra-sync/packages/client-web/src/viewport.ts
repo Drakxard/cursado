@@ -67,6 +67,7 @@ export class ViewportController {
       // Already inside the presentation frame: batchDraw would defer canvas pixels again.
       this.stage.draw();
       this.notifyZoom();
+      this.container.dispatchEvent(new Event('board-view-changed'));
     });
   }
 

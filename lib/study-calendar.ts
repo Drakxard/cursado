@@ -8,6 +8,7 @@ export type CalendarTask = {
   /** Native text objects, one per weekly segment. Absent on older calendars. */
   blockIds?: string[]
   fontSize?: number; fontFamily?: string; bold?: boolean; italic?: boolean; minimumHeight?: number
+  appearance?: Partial<Record<'shape' | 'shapeSvg' | 'shapeViewBox' | 'borderStyle' | 'borderColor', string | null>>
 }
 export type StudyCalendar = {
   startDate: string
@@ -87,6 +88,38 @@ export function retimeCalendarTask(calendar: StudyCalendar, taskId: string, dura
   return { ...calendar, tasks: calendar.tasks.map((next, position) => position === index ? { ...next, duration: actual }
     : position > index && task.insertionId && next.insertionId === task.insertionId ? { ...next, startDate: addCalendarDays(next.startDate, shift) } : next) }
 }
+
+/** Apply one duration to the insertion, preserving gaps and every task before the range end. */
+export function retimeCalendarGroup(calendar: StudyCalendar, taskId: string, duration: number): StudyCalendar {
+  const selected = calendar.tasks.find(task => task.id === taskId)
+  if (!selected || !Number.isFinite(duration)) return calendar
+  const members = calendar.tasks.filter(task => task.id === taskId || !!selected.insertionId && task.insertionId === selected.insertionId)
+    .slice().sort((a, b) => a.startDate.localeCompare(b.startDate))
+  const gaps = members.map((task, index) => index ? Math.max(0, calendarDayDistance(addCalendarDays(members[index - 1]!.startDate, members[index - 1]!.duration), task.startDate)) : 0)
+  const available = calendarDayDistance(members[0]!.startDate, calendar.endDate) + 1 - gaps.reduce((sum, gap) => sum + gap, 0)
+  const days = Math.max(1, Math.min(Math.round(duration), Math.floor(available / members.length)))
+  let date = members[0]!.startDate
+  const updates = new Map(members.map((task, index) => {
+    date = addCalendarDays(date, gaps[index]!)
+    const next = { ...task, startDate: date, duration: days }; date = addCalendarDays(date, days)
+    return [task.id, next] as const
+  }))
+  if (members.every(task => task.startDate === updates.get(task.id)!.startDate && task.duration === days)) return calendar
+  return { ...calendar, tasks: calendar.tasks.map(task => updates.get(task.id) || task) }
+}
+
+/** Move an insertion as one timeline, keeping durations and gaps inside the date range. */
+export function moveCalendarGroup(calendar: StudyCalendar, taskId: string, startDate: string): StudyCalendar {
+  const task = calendar.tasks.find(task => task.id === taskId)
+  if (!task || !validCalendarDate(startDate)) return calendar
+  const members = calendar.tasks.filter(next => next.id === task.id || !!task.insertionId && next.insertionId === task.insertionId)
+  const first = members.map(next => next.startDate).sort()[0]!
+  const last = members.map(next => addCalendarDays(next.startDate, next.duration - 1)).sort().at(-1)!
+  const shift = Math.max(calendarDayDistance(first, calendar.startDate), Math.min(calendarDayDistance(last, calendar.endDate), calendarDayDistance(task.startDate, startDate)))
+  if (!shift) return calendar
+  const ids = new Set(members.map(next => next.id))
+  return { ...calendar, tasks: calendar.tasks.map(next => ids.has(next.id) ? { ...next, startDate: addCalendarDays(next.startDate, shift) } : next) }
+}
 export function newStudyCalendar(today = localCalendarDate()): StudyCalendar {
   return { startDate: today, endDate: '', weekdayColors: [...CALENDAR_COLORS], completionIcon: 'cross', tasks: [] }
 }
@@ -117,7 +150,7 @@ export function calendarSegments(calendar: StudyCalendar, monday: string): Calen
 export function distributeCalendarText(calendar: StudyCalendar, text: string, startDate: string, duration: CalendarDuration,
   id: () => string, color = nextCalendarInsertionColor(calendar)) {
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-  if (![1, 2, 3].includes(duration) || startDate < calendar.startDate || startDate > calendar.endDate) {
+  if (!Number.isInteger(duration) || duration < 1 || startDate < calendar.startDate || startDate > calendar.endDate) {
     return { tasks: [] as CalendarTask[], remaining: lines, clipped: false }
   }
   const tasks: CalendarTask[] = []

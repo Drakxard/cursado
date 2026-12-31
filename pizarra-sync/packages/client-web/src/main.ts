@@ -1755,6 +1755,7 @@ const markViewportMoved = (): void => {
 };
 boardEl.addEventListener("pointerdown", markViewportMoved, { capture: true });
 boardEl.addEventListener("wheel", markViewportMoved, { capture: true, passive: true });
+boardEl.addEventListener('board-view-restored', markViewportMoved);
 onProvider("sync", () => {
   if (!autoFitEnabled || didInitialFit || userMovedViewport) return;
   if (ydoc.getMap("objects").size === 0) return; // empty board → nothing to frame
