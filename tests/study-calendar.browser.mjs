@@ -133,7 +133,7 @@ test('calendar preview, drag distribution, undo, persistence, sync and uniform l
   await page.evaluate(() => undoManager.redo())
   await expect(page.locator('.komu-text[data-calendar-task]')).toHaveCount(4)
 
-  // Column dividers resize adjacent days; previews never enter document history.
+  // Every divider resizes all days equally and expands the calendar; one undo restores it.
   const day = calendar.locator('.study-calendar-day').nth(1)
   const originalWidth = await day.evaluate(el => el.getBoundingClientRect().width)
   const taskBefore = await page.evaluate(() => {
@@ -145,33 +145,41 @@ test('calendar preview, drag distribution, undo, persistence, sync and uniform l
   let handle = await divider().boundingBox()
   await page.mouse.move(handle.x + handle.width / 2, handle.y + 20); await page.mouse.down()
   await page.mouse.move(handle.x + handle.width / 2 + 60, handle.y + 20, { steps: 5 })
-  assert.ok(Math.abs(await day.evaluate(el => el.getBoundingClientRect().width) - originalWidth - 60) < 1)
+  assert.ok(Math.abs(await day.evaluate(el => el.getBoundingClientRect().width) - originalWidth - 30) < 1)
+  assert.equal(await calendar.locator('.study-calendar-day').evaluateAll(cells => cells.every(cell => Math.abs(cell.getBoundingClientRect().width - cells[0].getBoundingClientRect().width) < 1)), true)
+  assert.ok(Math.abs(await calendar.evaluate(el => el.getBoundingClientRect().width) - (135 + 7 * (originalWidth + 30))) < 1)
   assert.equal(await page.evaluate(() => doc.getMap('objects').get('calendar').get('study').calendar.weekdayWidths), undefined)
   await page.mouse.up()
   assert.equal(await page.evaluate(() => undoManager.undoStack.length), 1)
-  assert.ok(Math.abs(await page.evaluate(id => doc.getMap('objects').get(id).get('width'), taskBefore.id) - taskBefore.width - 60) < 1)
+  const taskColumns = (taskBefore.width + 4) / originalWidth
+  assert.ok(Math.abs(await page.evaluate(id => doc.getMap('objects').get(id).get('width'), taskBefore.id) - taskBefore.width - 30 * taskColumns) < 1)
+  assert.ok(Math.abs(await page.evaluate(() => doc.getMap('objects').get('calendar').get('width')) - (135 + 7 * (originalWidth + 30))) < 1)
   assert.equal(await page.evaluate(() => roundtrip()), true)
   await page.evaluate(() => undoManager.undo())
   assert.ok(Math.abs(await day.evaluate(el => el.getBoundingClientRect().width) - originalWidth) < 1)
   await page.evaluate(() => undoManager.redo())
-  assert.ok(Math.abs(await day.evaluate(el => el.getBoundingClientRect().width) - originalWidth - 60) < 1)
+  assert.ok(Math.abs(await day.evaluate(el => el.getBoundingClientRect().width) - originalWidth - 30) < 1)
 
   handle = await divider().boundingBox()
   await page.mouse.move(handle.x + handle.width / 2, handle.y + 20); await page.mouse.down()
   await page.mouse.move(handle.x + handle.width / 2 + 20, handle.y + 20)
   await page.keyboard.press('Escape'); await page.mouse.up()
-  assert.ok(Math.abs(await day.evaluate(el => el.getBoundingClientRect().width) - originalWidth - 60) < 1)
+  assert.ok(Math.abs(await day.evaluate(el => el.getBoundingClientRect().width) - originalWidth - 30) < 1)
 
   await page.evaluate(() => { camera.scale = .5; layer.render() })
   handle = await divider().boundingBox()
   await page.mouse.move(handle.x + handle.width / 2, handle.y + 10); await page.mouse.down()
   await page.mouse.move(handle.x + handle.width / 2 - 20, handle.y + 10); await page.mouse.up()
-  assert.ok(Math.abs(await page.evaluate(() => doc.getMap('objects').get('calendar').get('study').calendar.weekdayWidths[1]) - originalWidth - 20) < 1)
+  assert.ok(Math.abs(await page.evaluate(() => doc.getMap('objects').get('calendar').get('study').calendar.weekdayWidths[1]) - originalWidth - 10) < 1)
   await page.evaluate(() => { camera.scale = 1; layer.render() })
   handle = await divider().boundingBox()
   await page.mouse.move(handle.x + handle.width / 2, handle.y + 20); await page.mouse.down()
   await page.mouse.move(0, handle.y + 20); await page.mouse.up()
   assert.ok(Math.abs(await day.evaluate(el => el.getBoundingClientRect().width) - 36) < 1)
+  assert.equal(await calendar.locator('.study-calendar-day').evaluateAll(cells => cells.every(cell => Math.abs(cell.getBoundingClientRect().width - 36) < 1)), true)
+  await calendar.getByRole('separator', { name: 'Ancho de Domingo', exact: true }).press('ArrowRight')
+  assert.ok(Math.abs(await day.evaluate(el => el.getBoundingClientRect().width) - 41) < 1)
+  assert.equal(await page.evaluate(() => doc.getMap('objects').get('calendar').get('width')), 135 + 7 * 41)
 
   // Separate drops use distinct pastels even when the source has a dark background.
   await page.evaluate(() => {

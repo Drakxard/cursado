@@ -225,6 +225,14 @@ type CalendarBlock = { kind: 'calendar-task'; calendarId: string; taskId: string
 const blockId = (calendarId: string, taskId: string, week: string) => `calendar-text:${calendarId}:${taskId}:${week}`
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
+/** Older saved calendars predate insertion identities. Keep their scheduled tasks together,
+ * independently of their current colors; an earlier individual recolor must not split them. */
+function withCalendarGroups(calendar: StudyCalendar, calendarId: string): StudyCalendar {
+  return { ...calendar, tasks: calendar.tasks.map(task => task.insertionId ? task : {
+    ...task, insertionId: task.manual ? `manual:${calendarId}:${task.id}` : `legacy:${calendarId}`,
+  }) }
+}
+
 function taskPlacements(host: TextObject, today = localCalendarDate()) {
   const calendar = host.study!.calendar as StudyCalendar
   const { weeks, weekSegments, weekOffsets, weekManualLanes, laneHeight, manualLaneHeight, offsets } = calendarTextLayout(calendar, host.width, today)
@@ -240,16 +248,15 @@ function taskPlacements(host: TextObject, today = localCalendarDate()) {
 }
 
 function resizedColumns(calendar: StudyCalendar, width: number, column: number, delta: number) {
-  const { widths, minimum } = calendarColumns(calendar, width)
-  const change = Math.max(minimum - widths[column]!, Math.min(delta, widths[column + 1]! - minimum))
-  widths[column]! += change; widths[column + 1]! -= change
-  return widths
+  const { widths } = calendarColumns(calendar, width)
+  return Array(7).fill(Math.max(36, widths[column]! + delta)) as number[]
 }
 
 function commitColumnWidths(doc: Y.Doc, id: string, widths: number[]) {
   const map = objectsMap(doc).get(id), study = map?.get('study') as { kind?: string; calendar?: StudyCalendar } | undefined
   if (!map || map.get('locked') || study?.kind !== 'calendar') return
   doc.transact(() => {
+    map.set('width', 135 + widths.reduce((sum, value) => sum + value, 0))
     map.set('study', { ...study, calendar: { ...study.calendar, weekdayWidths: widths } })
     reflowCalendarTextBlocks(doc)
   })
@@ -267,13 +274,14 @@ function beginColumnResize(event: PointerEvent, host: HTMLElement, object: TextO
     next.preventDefault(); next.stopPropagation()
     if (!host.isConnected) { close(false); return }
     const delta = ((next.clientX - startX) * Math.cos(angle) + (next.clientY - startY) * Math.sin(angle)) / scale
-    widths = resizedColumns(calendar, width, column, delta); changed = Math.abs(delta) > .01
+    widths = resizedColumns(calendar, width, column, delta / (column + 1)); changed = Math.abs(delta) > .01
     const preview = { ...calendar, weekdayWidths: widths }
-    paintCalendar(host, preview, width)
+    const previewWidth = 135 + widths.reduce((sum, value) => sum + value, 0)
+    paintCalendar(host, preview, previewWidth)
     host.dataset.calendarResizing = 'true'
     const guide = element('div', 'study-calendar-column-guide')
-    guide.style.left = `${135 + calendarColumns(preview, width).offsets[column + 1]!}px`; host.append(guide)
-    const positions = taskPlacements({ ...object, study: { ...object.study!, calendar: preview } })
+    guide.style.left = `${135 + calendarColumns(preview, previewWidth).offsets[column + 1]!}px`; host.append(guide)
+    const positions = taskPlacements({ ...object, width: previewWidth, study: { ...object.study!, calendar: preview } })
     const zoom = Number(host.dataset.layoutScale || 1)
     for (const block of host.parentElement?.querySelectorAll<HTMLElement>('[data-calendar-task]') || []) {
       const position = positions.get(block.dataset.id!)
@@ -307,12 +315,12 @@ export function addCalendarColumnHandles(host: HTMLElement, object: TextObject, 
   if (object.locked) return
   const calendar = object.study!.calendar as StudyCalendar, width = object.width || 1031
   const { widths, offsets } = calendarColumns(calendar, width)
-  for (let column = 0; column < 6; column++) {
+  for (let column = 0; column < 7; column++) {
     const handle = element('div', 'study-calendar-column-resize')
     handle.dataset.column = String(column); handle.style.left = `${135 + offsets[column + 1]!}px`
     handle.tabIndex = 0; handle.setAttribute('role', 'separator'); handle.setAttribute('aria-orientation', 'vertical')
     handle.setAttribute('aria-label', `Ancho de ${CALENDAR_WEEKDAYS[column]}`); handle.setAttribute('aria-valuenow', String(Math.round(widths[column]!)))
-    handle.title = `Arrastrá para ajustar ${CALENDAR_WEEKDAYS[column]} y ${CALENDAR_WEEKDAYS[column + 1]}`
+    handle.title = 'Arrastrá para ajustar el ancho de todos los días'
     handle.onpointerdown = event => {
       if (event.button !== 0 || !canInteract()) return
       event.preventDefault(); event.stopPropagation()
@@ -336,7 +344,8 @@ export function ensureCalendarTextBlocks(doc: Y.Doc) {
   for (const [id, map] of [...objects]) {
     const host = readObject(map)
     if (host?.type !== 'text' || host.study?.kind !== 'calendar') continue
-    const calendar = host.study.calendar as StudyCalendar
+    const stored = host.study.calendar as StudyCalendar
+    const calendar = withCalendarGroups(stored, id)
     const positions = taskPlacements(host, calendar.startDate)
     const obsolete: string[] = []
     const tasks = calendar.tasks.map(task => {
@@ -358,7 +367,7 @@ export function ensureCalendarTextBlocks(doc: Y.Doc) {
       obsolete.push(...(task.blockIds || []).filter(textId => !ids.includes(textId)))
       return same(task.blockIds, ids) ? task : { ...task, blockIds: ids }
     })
-    if (!same(tasks, calendar.tasks)) map.set('study', { ...host.study, calendar: { ...calendar, tasks } })
+    if (!same(tasks, stored.tasks)) map.set('study', { ...host.study, calendar: { ...calendar, tasks } })
     if (obsolete.length) deleteObjects(doc, obsolete)
   }
 }
@@ -586,7 +595,7 @@ export function synchronizeCalendarTextBlocks(doc: Y.Doc, events: Y.YEvent<Y.Map
       if (host?.type !== 'text' || host.study?.kind !== 'calendar') continue
       const original = host.study.calendar as StudyCalendar
       const removed = new Set(original.tasks.filter(task => task.blockIds?.some(textId => deleted.has(textId))).map(task => task.id))
-      const calendar = removeCalendarTasks(original, removed)
+      const calendar = removeCalendarTasks(withCalendarGroups(original, id), removed)
       const previousPositions = fields.has(id) ? new Map() : taskPlacements(host)
       const arrangements = fields.has(id) ? [] : calendar.tasks.flatMap(task => (task.blockIds || []).flatMap(textId => {
         const changed = fields.get(textId), block = objects.get(textId)

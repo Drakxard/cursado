@@ -210,7 +210,7 @@ test('calendar add menu creates a preview and real pointer scheduling supports C
   await page.mouse.move(handle.x + handle.width / 2, handle.y + 20); await page.mouse.down()
   await page.mouse.move(handle.x + handle.width / 2 + 50, handle.y + 20, { steps: 8 }); await page.mouse.up()
   const savedColumns = await frame.evaluate(id => window.__komuboard.doc.getMap('objects').get(id).get('study').calendar.weekdayWidths, calendarId)
-  assert.ok(savedColumns[0] > savedColumns[1])
+  assert.ok(savedColumns.every(width => width === savedColumns[0]))
   await frame.locator('body').press('Control+z')
   assert.deepEqual(await frame.evaluate(id => window.__komuboard.doc.getMap('objects').get(id).get('study').calendar.weekdayWidths, calendarId), originalColumns)
   await frame.locator('body').press('Control+Shift+z')
@@ -280,6 +280,36 @@ test('calendar groups retime live, share colors, and keep deletion on the shifte
   assert.equal(await frame.evaluate(()=>{const objects=window.__komuboard.doc.getMap('objects');return objects.get('calendar-group').get('study').calendar.tasks.every(task=>task.blockIds.every(id=>objects.get(id).get('bg')===task.color))}),true)
   await frame.locator('body').press('Control+z')
   assert.ok((await tasks()).filter(task=>task.insertionId==='group-one').every(task=>task.color==='#deebff'))
+  await frame.locator('body').press('Control+Shift+z')
+
+  // Reopened calendars from before insertion IDs still recolor as one group,
+  // including a member that was previously recolored on its own.
+  await frame.evaluate(()=>{
+    const {doc,canvas}=window.__komuboard,objects=doc.getMap('objects'),host=objects.get('calendar-group'),study=host.get('study')
+    doc.transact(()=>{
+      const tasks=study.calendar.tasks.map(task=>{
+        if(task.id==='other')return task
+        const {insertionId,...legacy}=task
+        if(task.id==='b'){
+          for(const id of task.blockIds)objects.get(id).set('bg','#2563eb')
+          return {...legacy,color:'#2563eb'}
+        }
+        return legacy
+      })
+      host.set('study',{...study,calendar:{...study.calendar,tasks}})
+    },'legacy-fixture')
+    canvas.undoManager.clear()
+  })
+  await select('b');await frame.locator('.ctb-fill').click()
+  await frame.locator('.ctb-color-pop button[data-color="#facc15"]').click()
+  const recovered=(await tasks()).filter(task=>task.id!=='other')
+  assert.ok(recovered.every(task=>task.insertionId===recovered[0].insertionId&&task.color==='#facc15'))
+  assert.ok(recovered[0].insertionId)
+  assert.equal((await tasks()).find(task=>task.id==='other').color,'#d5f1df')
+  assert.equal(await frame.evaluate(()=>{const objects=window.__komuboard.doc.getMap('objects');return objects.get('calendar-group').get('study').calendar.tasks.every(task=>task.blockIds.every(id=>objects.get(id).get('bg')===task.color))}),true)
+  await frame.locator('body').press('Control+z')
+  assert.equal((await tasks()).find(task=>task.id==='b').color,'#2563eb')
+  assert.ok((await tasks()).filter(task=>task.id!=='other').every(task=>!task.insertionId))
   await frame.locator('body').press('Control+Shift+z')
 
   await select('a');await frame.locator('body').focus();await page.keyboard.down('Delete')
