@@ -4,7 +4,7 @@ import { build } from 'esbuild'
 import { readFile } from 'node:fs/promises'
 import { chromium, expect } from '@playwright/test'
 
-test('calendar preview, drag distribution, undo, persistence, sync and uniform layout', { timeout: 90000 }, async t => {
+test('calendar preview, drag distribution, undo, persistence, sync and independent week heights', { timeout: 90000 }, async t => {
   const bundle = await build({
     stdin: { resolveDir: process.cwd(), contents: `
       import * as Y from './pizarra-sync/packages/client-web/node_modules/yjs';
@@ -181,6 +181,35 @@ test('calendar preview, drag distribution, undo, persistence, sync and uniform l
   assert.ok(Math.abs(await day.evaluate(el => el.getBoundingClientRect().width) - 41) < 1)
   assert.equal(await page.evaluate(() => doc.getMap('objects').get('calendar').get('width')), 135 + 7 * 41)
 
+  // Both outside edges have visible grips. The left edge keeps the right edge anchored.
+  const leftEdge = () => calendar.getByRole('separator', { name: 'Ancho de Lunes (borde izquierdo)', exact: true })
+  const rightEdge = () => calendar.getByRole('separator', { name: 'Ancho de Domingo', exact: true })
+  await expect(leftEdge()).toHaveCSS('opacity', '1');await expect(rightEdge()).toHaveCSS('opacity', '1')
+  const beforeEdge = await calendar.boundingBox()
+  await page.evaluate(() => undoManager.clear())
+  handle = await leftEdge().boundingBox()
+  await page.mouse.move(handle.x+handle.width/2,handle.y+handle.height/2);await page.mouse.down()
+  await page.mouse.move(handle.x+handle.width/2-70,handle.y+handle.height/2,{steps:5})
+  const previewEdge = await calendar.boundingBox()
+  assert.ok(Math.abs(previewEdge.x+previewEdge.width-beforeEdge.x-beforeEdge.width)<1)
+  assert.ok(Math.abs(previewEdge.width-beforeEdge.width-70)<1)
+  await page.mouse.up()
+  assert.ok(Math.abs(await day.evaluate(el=>el.getBoundingClientRect().width)-51)<1)
+  assert.ok(Math.abs((await calendar.boundingBox()).x-beforeEdge.x+70)<1)
+  assert.equal(await page.evaluate(()=>undoManager.undoStack.length),1)
+  await page.evaluate(()=>undoManager.undo())
+  assert.ok(Math.abs((await calendar.boundingBox()).x-beforeEdge.x)<1)
+  assert.ok(Math.abs((await calendar.boundingBox()).width-beforeEdge.width)<1)
+  await page.evaluate(()=>undoManager.redo())
+  assert.equal(await page.evaluate(()=>roundtrip()),true)
+  await leftEdge().press('ArrowLeft')
+  assert.ok(Math.abs(await day.evaluate(el=>el.getBoundingClientRect().width)-56)<1)
+  assert.ok(Math.abs((await calendar.boundingBox()).x+(await calendar.boundingBox()).width-beforeEdge.x-beforeEdge.width)<1)
+  handle=await rightEdge().boundingBox()
+  await page.mouse.move(handle.x+handle.width/2,handle.y+handle.height/2);await page.mouse.down()
+  await page.mouse.move(handle.x+handle.width/2+70,handle.y+handle.height/2,{steps:5});await page.mouse.up()
+  assert.ok(Math.abs(await day.evaluate(el=>el.getBoundingClientRect().width)-66)<1)
+
   // Separate drops use distinct pastels even when the source has a dark background.
   await page.evaluate(() => {
     doc.transact(() => {
@@ -209,7 +238,29 @@ test('calendar preview, drag distribution, undo, persistence, sync and uniform l
   assert.equal(await page.evaluate(() => doc.getMap('objects').get('calendar').get('study').calendar.tasks[3].color), groups[3].color)
   assert.equal(await page.evaluate(() => doc.getMap('objects').get('calendar').get('study').calendar.tasks[3].insertionId), groups[3].insertionId)
 
-  // Long content sets a common day size throughout the calendar, including split segments.
+  // Extra overlapping tasks enlarge only their own week, including tall content.
+  await page.evaluate(() => { seed('Tema breve');drop('2027-01-04',1);undoManager.clear() })
+  const initialWeeks = await calendar.locator('.study-calendar-week').evaluateAll(weeks=>weeks.map(week=>week.getBoundingClientRect().height))
+  await page.evaluate(()=>{
+    const map=doc.getMap('objects').get('calendar'),study=map.get('study'),calendar=study.calendar
+    map.set('study',{...study,calendar:{...calendar,tasks:[...calendar.tasks,
+      {id:'overlap-one',title:'Otra tarea',startDate:'2027-01-04',duration:1,color:'#d5f1df',insertionId:'extra',minimumHeight:220},
+      {id:'overlap-two',title:'Tercera tarea',startDate:'2027-01-04',duration:1,color:'#d5f1df',insertionId:'extra'},
+    ]}})
+  })
+  const enlargedWeeks=await calendar.locator('.study-calendar-week').evaluateAll(weeks=>weeks.map(week=>week.getBoundingClientRect().height))
+  assert.equal(enlargedWeeks[0],initialWeeks[0])
+  assert.ok(enlargedWeeks[1]>initialWeeks[1]+400)
+  assert.equal(await page.locator('.komu-text[data-calendar-task]').evaluateAll(tasks=>tasks.every(task=>{
+    const cell=document.querySelector('[data-id=calendar] [data-calendar-date="2027-01-04"]')
+    return task.getBoundingClientRect().bottom<=cell.getBoundingClientRect().bottom
+  })),true)
+  await page.evaluate(()=>undoManager.undo())
+  assert.deepEqual(await calendar.locator('.study-calendar-week').evaluateAll(weeks=>weeks.map(week=>week.getBoundingClientRect().height)),initialWeeks)
+  await page.evaluate(()=>undoManager.redo())
+  assert.deepEqual(await calendar.locator('.study-calendar-week').evaluateAll(weeks=>weeks.map(week=>week.getBoundingClientRect().height)),enlargedWeeks)
+
+  // Long content is measured per weekly segment; other weeks retain their own heights.
   await page.evaluate(() => {
     seed('Ortogonalidad y espacios vectoriales asociados a una matriz: '.repeat(12));
     drop('2027-01-03', 2);
@@ -219,8 +270,12 @@ test('calendar preview, drag distribution, undo, persistence, sync and uniform l
   assert.equal(await page.evaluate(() => doc.getMap('objects').has('source')), true)
   await page.evaluate(() => undoManager.redo())
   const sizes = await calendar.locator('.study-calendar-day').evaluateAll(cells => cells.map(cell => ({ w: cell.getBoundingClientRect().width, h: cell.getBoundingClientRect().height })))
-  assert.ok(sizes.every(size => size.w === sizes[0].w && size.h === sizes[0].h))
+  assert.ok(sizes.every(size => size.w === sizes[0].w))
   assert.ok(sizes[0].h > 156)
+  assert.equal(await calendar.locator('.study-calendar-week').evaluateAll(weeks=>weeks.every(week=>{
+    const days=[...week.querySelectorAll('.study-calendar-day')]
+    return days.every(day=>day.getBoundingClientRect().height===days[0].getBoundingClientRect().height)
+  })),true)
   assert.equal(await page.locator('.komu-text[data-calendar-task]').evaluateAll(tasks => tasks.every(task => task.scrollHeight <= task.clientHeight)), true)
   const height = await calendar.evaluate(el => el.getBoundingClientRect().height)
   await page.evaluate(() => { camera.scale = .5; camera.x = 70; layer.render() })

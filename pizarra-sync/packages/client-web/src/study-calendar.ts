@@ -24,9 +24,10 @@ export function calendarTextLayout(calendar: StudyCalendar, width = 1031, today 
   // The host may not be mounted yet, so use an off-screen measurement container.
   const measure = element('div', 'study-calendar')
   Object.assign(measure.style, { position: 'fixed', left: '-100000px', top: '0', visibility: 'hidden' })
-  let laneHeight = 44, maxLanes = 1, manualLaneHeight = 36, manualLanes = 0
-  const probes: { node: HTMLElement; manual: boolean }[] = []
-  for (const segments of weekSegments) for (const segment of segments) {
+  const weekLayouts = weeks.map(() => ({ laneHeight: 44, maxLanes: 1, manualLaneHeight: 36, manualLanes: 0 }))
+  const probes: { node: HTMLElement; manual: boolean; layout: typeof weekLayouts[number] }[] = []
+  for (const [index, segments] of weekSegments.entries()) for (const segment of segments) {
+    const layout = weekLayouts[index]!
     const probe = element('div', 'komu-text shape', segment.task.title)
     probe.style.width = `${Math.max(1, offsets[segment.column + segment.span]! - offsets[segment.column]! - 4)}px`
     Object.assign(probe.style, {
@@ -34,26 +35,25 @@ export function calendarTextLayout(calendar: StudyCalendar, width = 1031, today 
       fontWeight: segment.task.bold ? '700' : '400', fontStyle: segment.task.italic ? 'italic' : 'normal',
       whiteSpace: 'pre-wrap', borderStyle: 'none', minHeight: `${segment.task.minimumHeight || 0}px`,
     })
-    measure.append(probe); probes.push({ node: probe, manual: !!segment.task.manual })
-    if (segment.task.manual) manualLanes = Math.max(manualLanes, segment.lane + 1)
-    else maxLanes = Math.max(maxLanes, segment.lane + 1)
+    measure.append(probe); probes.push({ node: probe, manual: !!segment.task.manual, layout })
+    if (segment.task.manual) layout.manualLanes = Math.max(layout.manualLanes, segment.lane + 1)
+    else layout.maxLanes = Math.max(layout.maxLanes, segment.lane + 1)
   }
   if (probes.length) {
     document.body.append(measure)
-    for (const { node, manual } of probes) {
+    for (const { node, manual, layout } of probes) {
       const height = Math.ceil(node.getBoundingClientRect().height)
-      if (manual) manualLaneHeight = Math.max(manualLaneHeight, height)
-      else laneHeight = Math.max(laneHeight, height)
+      if (manual) layout.manualLaneHeight = Math.max(layout.manualLaneHeight, height)
+      else layout.laneHeight = Math.max(layout.laneHeight, height)
     }
     measure.remove()
   }
-  const weekManualLanes = weekSegments.map(segments => Math.max(0, ...segments.filter(segment => segment.task.manual).map(segment => segment.lane + 1)))
-  const weekHeights = weekManualLanes.map(lanes => Math.max(156, 36 + CALENDAR_ENTRY_HEIGHT + manualLaneHeight * lanes + laneHeight * maxLanes + 14))
+  const weekHeights = weekLayouts.map(({ manualLaneHeight, manualLanes, laneHeight, maxLanes }) => Math.max(156, 36 + CALENDAR_ENTRY_HEIGHT + manualLaneHeight * manualLanes + laneHeight * maxLanes + 14))
   const weekOffsets: number[] = []
   let totalHeight = 0
   for (const height of weekHeights) { weekOffsets.push(totalHeight); totalHeight += height }
   const rowHeight = Math.max(156, ...weekHeights)
-  return { weeks, weekSegments, rowHeight, weekHeights, weekOffsets, weekManualLanes, laneHeight, maxLanes, manualLaneHeight, manualLanes, widths, offsets }
+  return { weeks, weekSegments, rowHeight, weekHeights, weekOffsets, weekLayouts, widths, offsets }
 }
 
 /** All layout is in world units. Native task objects use exactly the same grid. */
@@ -74,12 +74,11 @@ export function paintCalendar(host: HTMLElement, calendar: StudyCalendar, width 
     heading.append(title)
   })
   host.append(heading)
-  const { weeks, weekSegments, rowHeight, weekHeights, weekManualLanes, laneHeight, manualLaneHeight } = calendarTextLayout(calendar, width, today)
+  const { weeks, weekSegments, rowHeight, weekHeights, weekLayouts } = calendarTextLayout(calendar, width, today)
   host.style.setProperty('--calendar-row-height', `${rowHeight}px`)
-  host.style.setProperty('--calendar-lane-height', `${laneHeight}px`)
   let lastMonth = ''
   weeks.forEach((monday, index) => {
-    const manualLanes = weekManualLanes[index]!
+    const { manualLanes, manualLaneHeight, laneHeight } = weekLayouts[index]!
     const week = element('div', 'study-calendar-week'); week.style.height = `${weekHeights[index]}px`
     const label = element('div', 'study-calendar-month')
     const days = Array.from({ length: 7 }, (_, i) => addCalendarDays(monday, i))
@@ -235,12 +234,13 @@ function withCalendarGroups(calendar: StudyCalendar, calendarId: string): StudyC
 
 function taskPlacements(host: TextObject, today = localCalendarDate()) {
   const calendar = host.study!.calendar as StudyCalendar
-  const { weeks, weekSegments, weekOffsets, weekManualLanes, laneHeight, manualLaneHeight, offsets } = calendarTextLayout(calendar, host.width, today)
+  const { weeks, weekSegments, weekOffsets, weekLayouts, offsets } = calendarTextLayout(calendar, host.width, today)
   const positions = new Map<string, { x: number; y: number; width: number; height: number }>()
   weeks.forEach((week, index) => {
+    const { manualLanes, manualLaneHeight, laneHeight } = weekLayouts[index]!
     for (const { task, column, span, lane } of weekSegments[index]!) positions.set(blockId(host.id, task.id, week), {
       x: host.x + 135 + offsets[column]! + 2,
-      y: host.y + 52 + weekOffsets[index]! + 36 + CALENDAR_ENTRY_HEIGHT + 7 + (task.manual ? lane * manualLaneHeight : weekManualLanes[index]! * manualLaneHeight + lane * laneHeight),
+      y: host.y + 52 + weekOffsets[index]! + 36 + CALENDAR_ENTRY_HEIGHT + 7 + (task.manual ? lane * manualLaneHeight : manualLanes * manualLaneHeight + lane * laneHeight),
       width: offsets[column + span]! - offsets[column]! - 4, height: task.manual ? manualLaneHeight : laneHeight,
     })
   })
@@ -252,10 +252,11 @@ function resizedColumns(calendar: StudyCalendar, width: number, column: number, 
   return Array(7).fill(Math.max(36, widths[column]! + delta)) as number[]
 }
 
-function commitColumnWidths(doc: Y.Doc, id: string, widths: number[]) {
+function commitColumnWidths(doc: Y.Doc, id: string, widths: number[], position?: { x: number; y: number }) {
   const map = objectsMap(doc).get(id), study = map?.get('study') as { kind?: string; calendar?: StudyCalendar } | undefined
   if (!map || map.get('locked') || study?.kind !== 'calendar') return
   doc.transact(() => {
+    if (position) { map.set('x', position.x); map.set('y', position.y) }
     map.set('width', 135 + widths.reduce((sum, value) => sum + value, 0))
     map.set('study', { ...study, calendar: { ...study.calendar, weekdayWidths: widths } })
     reflowCalendarTextBlocks(doc)
@@ -267,28 +268,36 @@ function beginColumnResize(event: PointerEvent, host: HTMLElement, object: TextO
   const calendar = object.study!.calendar as StudyCalendar, width = object.width || 1031
   const startX = event.clientX, startY = event.clientY, pointer = event.pointerId
   const rect = host.getBoundingClientRect(), scale = Number(host.dataset.layoutScale) || rect.width / width
+  const initialLeft = parseFloat(host.style.left), initialTop = parseFloat(host.style.top)
   const angle = (Number(host.dataset.layoutRotation) || 0) * Math.PI / 180
   let widths = calendarColumns(calendar, width).widths, changed = false, closed = false
+  let position = { x: object.x, y: object.y }
   const move = (next: PointerEvent) => {
     if (next.pointerId !== pointer) return
     next.preventDefault(); next.stopPropagation()
     if (!host.isConnected) { close(false); return }
     const delta = ((next.clientX - startX) * Math.cos(angle) + (next.clientY - startY) * Math.sin(angle)) / scale
-    widths = resizedColumns(calendar, width, column, delta / (column + 1)); changed = Math.abs(delta) > .01
+    widths = resizedColumns(calendar, width, Math.max(0, column), column < 0 ? -delta / 7 : delta / (column + 1)); changed = Math.abs(delta) > .01
     const preview = { ...calendar, weekdayWidths: widths }
     const previewWidth = 135 + widths.reduce((sum, value) => sum + value, 0)
+    const shift = column < 0 ? width - previewWidth : 0
+    position = { x: object.x + shift * Math.cos(angle), y: object.y + shift * Math.sin(angle) }
     paintCalendar(host, preview, previewWidth)
+    if (column < 0) {
+      host.style.left = `${initialLeft + (position.x - object.x) * scale}px`
+      host.style.top = `${initialTop + (position.y - object.y) * scale}px`
+    }
     host.dataset.calendarResizing = 'true'
     const guide = element('div', 'study-calendar-column-guide')
     guide.style.left = `${135 + calendarColumns(preview, previewWidth).offsets[column + 1]!}px`; host.append(guide)
-    const positions = taskPlacements({ ...object, width: previewWidth, study: { ...object.study!, calendar: preview } })
+    const positions = taskPlacements({ ...object, ...position, width: previewWidth, study: { ...object.study!, calendar: preview } })
     const zoom = Number(host.dataset.layoutScale || 1)
     for (const block of host.parentElement?.querySelectorAll<HTMLElement>('[data-calendar-task]') || []) {
       const position = positions.get(block.dataset.id!)
       if (!position) continue
       const link = objectsMap(doc).get(block.dataset.id!)?.get('study') as CalendarBlock | undefined
-      block.style.left = `${parseFloat(host.style.left) + (position.x - object.x + (link?.offsetX || 0)) * zoom}px`
-      block.style.top = `${parseFloat(host.style.top) + (position.y - object.y + (link?.offsetY || 0)) * zoom}px`
+      block.style.left = `${initialLeft + (position.x - object.x + (link?.offsetX || 0)) * zoom}px`
+      block.style.top = `${initialTop + (position.y - object.y + (link?.offsetY || 0)) * zoom}px`
       block.style.width = `${(link?.manualWidth ?? position.width) * zoom}px`; block.style.minHeight = `${(link?.manualHeight ?? position.height) * zoom}px`
     }
   }
@@ -298,7 +307,7 @@ function beginColumnResize(event: PointerEvent, host: HTMLElement, object: TextO
     window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true)
     window.removeEventListener('pointercancel', cancel, true); window.removeEventListener('keydown', key, true); window.removeEventListener('blur', cancel)
     delete host.dataset.calendarResizing
-    if (commit && changed) commitColumnWidths(doc, object.id, widths)
+    if (commit && changed) commitColumnWidths(doc, object.id, widths, column < 0 ? position : undefined)
     finish()
   }
   const up = (next: PointerEvent) => { if (next.pointerId === pointer) { move(next); next.stopPropagation(); close(true) } }
@@ -315,11 +324,13 @@ export function addCalendarColumnHandles(host: HTMLElement, object: TextObject, 
   if (object.locked) return
   const calendar = object.study!.calendar as StudyCalendar, width = object.width || 1031
   const { widths, offsets } = calendarColumns(calendar, width)
-  for (let column = 0; column < 7; column++) {
+  for (let column = -1; column < 7; column++) {
     const handle = element('div', 'study-calendar-column-resize')
     handle.dataset.column = String(column); handle.style.left = `${135 + offsets[column + 1]!}px`
     handle.tabIndex = 0; handle.setAttribute('role', 'separator'); handle.setAttribute('aria-orientation', 'vertical')
-    handle.setAttribute('aria-label', `Ancho de ${CALENDAR_WEEKDAYS[column]}`); handle.setAttribute('aria-valuenow', String(Math.round(widths[column]!)))
+    const leftEdge = column < 0
+    if (leftEdge || column === 6) handle.classList.add('study-calendar-column-edge')
+    handle.setAttribute('aria-label', leftEdge ? 'Ancho de Lunes (borde izquierdo)' : `Ancho de ${CALENDAR_WEEKDAYS[column]}`); handle.setAttribute('aria-valuenow', String(Math.round(widths[Math.max(0, column)]!)))
     handle.title = 'Arrastrá para ajustar el ancho de todos los días'
     handle.onpointerdown = event => {
       if (event.button !== 0 || !canInteract()) return
@@ -330,7 +341,10 @@ export function addCalendarColumnHandles(host: HTMLElement, object: TextObject, 
     handle.onkeydown = event => {
       if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || !canInteract()) return
       event.preventDefault(); event.stopPropagation()
-      commitColumnWidths(doc, object.id, resizedColumns(calendar, width, column, (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 20 : 5)))
+      const widths = resizedColumns(calendar, width, Math.max(0, column), (event.key === 'ArrowRight' ? 1 : -1) * (leftEdge ? -1 : 1) * (event.shiftKey ? 20 : 5))
+      const shift = leftEdge ? width - 135 - widths.reduce((sum, value) => sum + value, 0) : 0
+      const angle = (Number(host.dataset.layoutRotation) || 0) * Math.PI / 180
+      commitColumnWidths(doc, object.id, widths, leftEdge ? { x: object.x + shift * Math.cos(angle), y: object.y + shift * Math.sin(angle) } : undefined)
       finish()
       host.querySelector<HTMLElement>(`[data-column="${column}"]`)?.focus()
     }
