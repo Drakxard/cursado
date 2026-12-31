@@ -133,6 +133,14 @@ preparada en esta PC. No hace falta volver a descargarlo por cada actualización
 La versión anterior del EXE, que no tenía actualizador, se reemplaza una sola vez.
 
 Al abrir la aplicación y cada seis horas, Cursado consulta su canal de GitHub.
+Si el canal todavía no tiene una descarga nueva, también consulta la compilación
+de Windows en GitHub Actions. Distingue entre cola, compilación, pruebas y
+publicación; no muestra «última versión» mientras se prepara una nueva. La ventana
+permite esperar o continuar trabajando: vuelve a consultar cada tres minutos,
+incluso si se cierra esa ventana. Cuando se publica el manifiesto verificado,
+ofrece la actualización habitual. Una compilación fallida o una consulta que
+no se pudo completar se informa como tal, sin afirmar que la aplicación está
+actualizada. La compilación de Linux no bloquea un paquete de Windows ya publicado.
 Si hay una versión nueva, muestra un modal antes de descargar el paquete:
 **Actualizar y reiniciar**, **Descargar en segundo plano** o **Más tarde**.
 La primera opción muestra el avance y reinicia al terminar; guardar los cambios

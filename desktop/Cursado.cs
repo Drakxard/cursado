@@ -109,6 +109,25 @@ internal static class Cursado {
         private System.Windows.Forms.Timer reopenTimer;
         private EventWaitHandle reopenSignal;
         private Form updateWindow;
+        private DesktopBuildWaitDialog buildWindow;
+        private DesktopBuildStatus buildStatus;
+        private bool waitingForBuild;
+
+        private void ShowBuildWindow() {
+            if (buildWindow != null && !buildWindow.IsDisposed) { buildWindow.Activate(); return; }
+            var window = new DesktopBuildWaitDialog(async delegate { await CheckUpdates(true); }, delegate {
+                string url = buildStatus != null && buildStatus.RunId > 0 ? "https://github.com/Drakxard/cursado/actions/runs/" + buildStatus.RunId
+                    : "https://github.com/Drakxard/cursado/actions/workflows/desktop-release.yml";
+                Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+            });
+            buildWindow = window; updateWindow = window;
+            window.UpdateStatus(buildStatus.Message, waitingForBuild);
+            window.FormClosed += delegate {
+                if (buildWindow == window) buildWindow = null;
+                if (updateWindow == window) updateWindow = null;
+            };
+            window.Show();
+        }
 
         internal DesktopContext() {
             ValidatePackage();
@@ -221,17 +240,30 @@ internal static class Cursado {
         private async Task CheckUpdates(bool manual) {
             if (checkingUpdate || exiting || currentRelease == null) return;
             checkingUpdate = true;
+            if (buildWindow != null) buildWindow.SetChecking(true);
             updateStatus.Enabled = false; updateStatus.Text = "Buscando actualizaciones…";
             DesktopUpdateProgressDialog progress = null;
             bool preparing = false;
             try {
                 if (pendingRelease != null) { if (manual) ShowPendingUpdate(); return; }
-                var candidate = await Task.Run(() => updates.Discover(currentRelease, DesktopUpdates.Download));
+                var discovery = await Task.Run(() => updates.Inspect(currentRelease, DesktopUpdates.Download, DesktopUpdates.ReadGitHub));
                 if (exiting) return;
+                var candidate = discovery.Release;
                 if (candidate == null) {
-                    if (manual) MessageBox.Show("Tenés la última versión disponible.", "Cursado", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    bool wasWaiting = waitingForBuild;
+                    buildStatus = discovery.Build;
+                    waitingForBuild = buildStatus.Pending || (waitingForBuild && buildStatus.Phase == DesktopBuildPhase.Unknown);
+                    if (buildWindow != null && !buildWindow.IsDisposed) {
+                        buildWindow.UpdateStatus(buildStatus.Message, waitingForBuild);
+                        if (manual) buildWindow.Activate();
+                    } else if (manual && buildStatus.Pending) ShowBuildWindow();
+                    else if (manual) MessageBox.Show(buildStatus.Message, "Cursado", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    else if (!wasWaiting && buildStatus.Pending) tray.ShowBalloonTip(5000, "Nueva versión en preparación", buildStatus.Message, ToolTipIcon.Info);
+                    else if (wasWaiting && buildStatus.Phase == DesktopBuildPhase.Failed) tray.ShowBalloonTip(5000, "No se pudo preparar la actualización", buildStatus.Message, ToolTipIcon.Info);
                     return;
                 }
+                waitingForBuild = false; buildStatus = null;
+                if (buildWindow != null) buildWindow.Close();
                 DialogResult choice;
                 using (var dialog = new DesktopUpdateDialog(candidate.version)) {
                     updateWindow = dialog;
@@ -271,14 +303,24 @@ internal static class Cursado {
                 } else MessageBox.Show("Otra instancia está preparando la actualización. Volvé a buscar actualizaciones en unos momentos.", "Cursado", MessageBoxButtons.OK, MessageBoxIcon.Information);
             } catch (Exception error) {
                 if (exiting) return;
+                if (waitingForBuild) {
+                    buildStatus = DesktopBuildStatus.Status(DesktopBuildPhase.Unknown, buildStatus == null ? 0 : buildStatus.RunId,
+                        "No se pudo consultar GitHub. Volveremos a comprobar automáticamente; podés seguir usando Cursado.");
+                    if (buildWindow != null) buildWindow.UpdateStatus(buildStatus.Message, true);
+                }
                 lock (this) { if (log != null) log.WriteLine("Actualizaciones: " + error.Message); }
                 if (progress != null) progress.Close();
                 if (manual || preparing) MessageBox.Show("No se pudo comprobar o descargar la actualización. Podés seguir usando Cursado y reintentar cuando tengas conexión.\n\n" + error.Message, "Cursado", MessageBoxButtons.OK, MessageBoxIcon.Information);
             } finally {
                 if (progress != null) progress.Dispose();
-                updateWindow = null;
+                updateWindow = buildWindow != null && !buildWindow.IsDisposed ? buildWindow : null;
                 checkingUpdate = false;
-                if (!exiting) { updateStatus.Enabled = true; updateStatus.Text = "Buscar actualizaciones"; }
+                if (!exiting) {
+                    if (buildWindow != null) buildWindow.SetChecking(false);
+                    if (updateTimer != null) updateTimer.Interval = waitingForBuild ? 3 * 60 * 1000 : 6 * 60 * 60 * 1000;
+                    updateStatus.Enabled = true;
+                    updateStatus.Text = waitingForBuild ? "Nueva versión en preparación en GitHub…" : "Buscar actualizaciones";
+                }
             }
         }
 

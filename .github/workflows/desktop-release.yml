@@ -70,7 +70,7 @@ jobs:
       - run: npm.cmd ci
       - run: npm.cmd --prefix pizarraproyecto-main ci
       - name: Probar instalación y recuperación de actualizaciones
-        run: node --test tests/desktop-updates.test.mjs tests/desktop-output.test.mjs
+        run: node --test tests/desktop-updates.test.mjs tests/desktop-output.test.mjs tests/desktop-build-status.test.mjs
       - name: Compilar la aplicación completa de Windows
         run: npm.cmd run build:desktop
       - name: Verificar el ejecutable y el paquete sin conexión

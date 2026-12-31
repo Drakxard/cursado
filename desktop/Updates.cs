@@ -32,6 +32,89 @@ internal sealed class DesktopRelease {
     internal string Json() { return new JavaScriptSerializer().Serialize(this); }
 }
 
+internal enum DesktopBuildPhase { Current, Queued, Building, Testing, Publishing, Failed, Unknown }
+
+internal sealed class DesktopBuildStatus {
+    internal const string Runs = "https://api.github.com/repos/Drakxard/cursado/actions/workflows/desktop-release.yml/runs?branch=main&per_page=10";
+    internal DesktopBuildPhase Phase;
+    internal long RunId;
+    internal string Message;
+    internal bool Pending { get { return Phase == DesktopBuildPhase.Queued || Phase == DesktopBuildPhase.Building || Phase == DesktopBuildPhase.Testing || Phase == DesktopBuildPhase.Publishing; } }
+    internal static DesktopBuildStatus Status(DesktopBuildPhase phase, long id, string message) {
+        return new DesktopBuildStatus { Phase = phase, RunId = id, Message = message };
+    }
+    internal sealed class Run {
+        public long id { get; set; }
+        public int run_attempt { get; set; }
+        public string head_branch { get; set; }
+        public string status { get; set; }
+        public string conclusion { get; set; }
+        public string created_at { get; set; }
+    }
+    internal sealed class RunList { public Run[] workflow_runs { get; set; } }
+    internal sealed class Step {
+        public string name { get; set; }
+        public string status { get; set; }
+    }
+    internal sealed class Job {
+        public string name { get; set; }
+        public string status { get; set; }
+        public string conclusion { get; set; }
+        public Step[] steps { get; set; }
+    }
+    internal sealed class JobList { public Job[] jobs { get; set; } }
+    private static bool Newer(Run run, DesktopRelease current) {
+        var match = Regex.Match(current.version ?? "", @"\Adesktop-[a-f0-9]{40}-(\d+)-(\d+)\z");
+        long id; int attempt;
+        if (match.Success && Int64.TryParse(match.Groups[1].Value, out id) && Int32.TryParse(match.Groups[2].Value, out attempt))
+            return run.id > id || (run.id == id && run.run_attempt > attempt);
+        DateTimeOffset created;
+        if (!DateTimeOffset.TryParse(run.created_at, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out created))
+            throw new InvalidDataException("GitHub no informó cuándo comenzó la compilación.");
+        return created > new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero).AddMilliseconds(current.sequence);
+    }
+    internal static DesktopBuildStatus Lookup(DesktopRelease current, Func<Uri, string> read) {
+        try {
+            var json = new JavaScriptSerializer { MaxJsonLength = 1024 * 1024 };
+            var runs = json.Deserialize<RunList>(read(new Uri(Runs)));
+            if (runs == null || runs.workflow_runs == null) throw new InvalidDataException("Respuesta de GitHub inválida.");
+            Array.Sort(runs.workflow_runs, (a, b) => b.id.CompareTo(a.id));
+            foreach (var run in runs.workflow_runs) {
+                if (run.head_branch != "main" || !Newer(run, current)) continue;
+                if (run.id <= 0) throw new InvalidDataException("Compilación de GitHub inválida.");
+                if (run.status == "queued" || run.status == "waiting" || run.status == "pending" || run.status == "requested")
+                    return Status(DesktopBuildPhase.Queued, run.id, "La nueva versión está en cola en GitHub.");
+                var jobs = json.Deserialize<JobList>(read(new Uri("https://api.github.com/repos/Drakxard/cursado/actions/runs/" + run.id + "/jobs?filter=latest&per_page=100")));
+                if (jobs == null || jobs.jobs == null) throw new InvalidDataException("GitHub no informó el estado de Windows.");
+                var windows = Array.Find(jobs.jobs, job => String.Equals(job.name, "windows", StringComparison.OrdinalIgnoreCase));
+                if (windows == null) {
+                    if (run.status != "completed") return Status(DesktopBuildPhase.Queued, run.id, "La nueva versión de Windows está esperando para comenzar en GitHub.");
+                    return Status(DesktopBuildPhase.Failed, run.id, "GitHub no pudo completar la nueva versión de Windows.");
+                }
+                if (windows.status == "completed") {
+                    if (windows.conclusion == "success") return Status(DesktopBuildPhase.Publishing, run.id, "GitHub terminó la nueva versión; estamos esperando que la descarga esté publicada.");
+                    return Status(DesktopBuildPhase.Failed, run.id, "La nueva versión de Windows no pudo completarse en GitHub. Podés seguir usando la versión instalada.");
+                }
+                if (windows.status != "in_progress") return Status(DesktopBuildPhase.Queued, run.id, "La nueva versión de Windows está en cola en GitHub.");
+                var step = Array.Find(windows.steps ?? new Step[0], item => item.status == "in_progress");
+                string name = step == null ? "" : (step.name ?? "").ToLowerInvariant();
+                if (name.Contains("publicar")) return Status(DesktopBuildPhase.Publishing, run.id, "GitHub está publicando la nueva versión de Windows.");
+                if (name.Contains("probar") || name.Contains("verificar")) return Status(DesktopBuildPhase.Testing, run.id, "GitHub está probando la nueva versión de Windows antes de publicarla.");
+                return Status(DesktopBuildPhase.Building, run.id, "GitHub está compilando la nueva versión de Windows.");
+            }
+            return Status(DesktopBuildPhase.Current, 0, "Tenés la última versión publicada.");
+        } catch (Exception error) {
+            if (!(error is WebException || error is IOException || error is InvalidOperationException || error is ArgumentException || error is OverflowException)) throw;
+            return Status(DesktopBuildPhase.Unknown, 0, "No se pudo comprobar si GitHub está preparando una nueva versión. Volvé a intentarlo en unos minutos.");
+        }
+    }
+}
+
+internal sealed class DesktopUpdateDiscovery {
+    internal DesktopRelease Release;
+    internal DesktopBuildStatus Build;
+}
+
 // The stable launcher only needs protocol 1: future application versions can update this code.
 // All update paths are separate from the user's selected study folders and browser profile.
 internal sealed class DesktopUpdates {
@@ -145,6 +228,40 @@ internal sealed class DesktopUpdates {
     }
 
     // The injectable downloader and smoke check let tests exercise real ZIPs without using the live feed.
+    internal DesktopUpdateDiscovery Inspect(DesktopRelease current, Action<Uri, string, long> download, Func<Uri, string> readBuild) {
+        DesktopRelease candidate = null;
+        IOException missing = null;
+        try { candidate = Discover(current, download); }
+        catch (IOException error) {
+            var network = error.InnerException as WebException;
+            var response = network == null ? null : network.Response as HttpWebResponse;
+            if (response == null || response.StatusCode != HttpStatusCode.NotFound) throw;
+            missing = error;
+        }
+        if (candidate != null) return new DesktopUpdateDiscovery { Release = candidate };
+        var build = DesktopBuildStatus.Lookup(current, readBuild);
+        if (missing != null && build.Phase == DesktopBuildPhase.Current) throw missing;
+        return new DesktopUpdateDiscovery { Build = build };
+    }
+
+    internal static string ReadGitHub(Uri uri) {
+        if (uri.Scheme != "https" || uri.Host != "api.github.com") throw new InvalidDataException("Dirección de GitHub inválida.");
+        ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+        var request = (HttpWebRequest)WebRequest.Create(uri);
+        request.UserAgent = "Cursado-Desktop-Updater/1"; request.Accept = "application/vnd.github+json";
+        request.Headers["X-GitHub-Api-Version"] = "2022-11-28";
+        request.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore);
+        request.Timeout = 15000; request.ReadWriteTimeout = 15000;
+        using (var response = (HttpWebResponse)request.GetResponse()) {
+            if (response.ResponseUri.Scheme != "https" || response.ResponseUri.Host != "api.github.com") throw new InvalidDataException("Respuesta de GitHub inválida.");
+            using (var input = response.GetResponseStream())
+            using (var bytes = new MemoryStream()) {
+                CopyDownload(input, bytes, 1024 * 1024, null);
+                return System.Text.Encoding.UTF8.GetString(bytes.ToArray());
+            }
+        }
+    }
+
     internal DesktopRelease Check(DesktopRelease current, Action<Uri, string, long> download, Action<string> smokeCheck) {
         var candidate = Discover(current, download);
         return candidate == null ? null : Prepare(current, candidate, download, smokeCheck);
@@ -185,6 +302,7 @@ internal sealed class DesktopUpdates {
         ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
         var request = (HttpWebRequest)WebRequest.Create(uri);
         request.UserAgent = "Cursado-Desktop-Updater/1";
+        if (uri.AbsoluteUri == Feed) request.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore);
         request.Timeout = 15000; request.ReadWriteTimeout = 30000;
         using (var response = (HttpWebResponse)request.GetResponse()) {
             // GitHub redirects release assets to its HTTPS asset host.
