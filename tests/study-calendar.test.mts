@@ -1,6 +1,66 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { addCalendarDays, calendarWeeks, calendarSegments, distributeCalendarText, newStudyCalendar, validCalendarDate } from '../lib/study-calendar.ts'
+import { addCalendarDays, calendarWeeks, calendarSegments, calendarColumns, CALENDAR_INSERTION_COLORS, nextCalendarInsertionColor, distributeCalendarText, removeCalendarTasks, retimeCalendarTask, newStudyCalendar, validCalendarDate, type StudyCalendar } from '../lib/study-calendar.ts'
+
+test('deleting tasks translates only the remaining tasks of the same insertion group', () => {
+  const calendar: StudyCalendar = { ...newStudyCalendar('2026-12-30'), endDate: '2027-01-20', tasks: [
+    {id:'a',title:'A',startDate:'2026-12-30',duration:2,color:'#fff',insertionId:'one'},
+    {id:'other',title:'Other',startDate:'2027-01-01',duration:2,color:'#fff',insertionId:'two'},
+    {id:'b',title:'B',startDate:'2027-01-01',duration:3,color:'#fff',insertionId:'one'},
+    {id:'c',title:'C',startDate:'2027-01-04',duration:1,color:'#fff',insertionId:'one'},
+  ] }
+  const result = removeCalendarTasks(calendar, new Set(['a']))
+  assert.deepEqual(result.tasks.map(task => [task.id,task.startDate,task.duration]), [['other','2027-01-01',2],['b','2026-12-30',3],['c','2027-01-02',1]])
+  assert.equal(removeCalendarTasks(result, new Set(['b'])).tasks.find(task=>task.id==='c')!.startDate, '2026-12-30')
+  assert.deepEqual(removeCalendarTasks(calendar, new Set(['a','b','c'])).tasks.map(task=>task.id), ['other'])
+  assert.equal(calendar.tasks[2]!.startDate, '2027-01-01')
+})
+
+test('extending and shortening a task retimes its group across weeks without losing the tail', () => {
+  const calendar: StudyCalendar = { ...newStudyCalendar('2027-01-01'), endDate:'2027-01-10', tasks:[
+    {id:'a',title:'A',startDate:'2027-01-01',duration:2,color:'#fff',insertionId:'one'},
+    {id:'b',title:'B',startDate:'2027-01-03',duration:2,color:'#fff',insertionId:'one'},
+    {id:'other',title:'Other',startDate:'2027-01-05',duration:1,color:'#fff',insertionId:'two'},
+  ] }
+  const extended = retimeCalendarTask(calendar, 'a', 5)
+  assert.deepEqual(extended.tasks.map(task=>[task.startDate,task.duration]), [['2027-01-01',5],['2027-01-06',2],['2027-01-05',1]])
+  assert.equal(retimeCalendarTask(extended,'a',1).tasks[1]!.startDate,'2027-01-02')
+  const capped = retimeCalendarTask(calendar,'a',100)
+  assert.equal(capped.tasks[0]!.duration,8)
+  assert.equal(capped.tasks[1]!.startDate,'2027-01-09')
+  assert.equal(capped.tasks.length,3)
+  assert.equal(retimeCalendarTask(calendar,'a',0).tasks[0]!.duration,1)
+  assert.equal(retimeCalendarTask(calendar,'a',NaN),calendar)
+})
+
+test('each inserted text block shares one pastel and successive insertions use distinct colors', () => {
+  const calendar = { ...newStudyCalendar('2026-01-01'), endDate: '2026-03-01' }
+  let previous = '', id = 0
+  for (let insertion = 0; insertion < CALENDAR_INSERTION_COLORS.length + 2; insertion++) {
+    const expected = nextCalendarInsertionColor(calendar)
+    const result = distributeCalendarText(calendar, 'Tema uno\nTema dos\nTema tres', '2026-01-02', 2, () => String(++id))
+    assert.ok(result.tasks.every(task => task.color === expected))
+    assert.notEqual(expected, previous)
+    if (insertion < CALENDAR_INSERTION_COLORS.length) assert.ok(calendar.tasks.every(task => task.color !== expected))
+    calendar.tasks.push(...result.tasks); previous = expected
+  }
+  assert.equal(distributeCalendarText(calendar, 'Tema con color explícito', '2026-01-02', 1, () => 'custom', '#ffcccc').tasks[0]!.color, '#ffcccc')
+})
+
+test('calendar columns preserve custom proportions and usable minimum widths at any board size', () => {
+  assert.deepEqual(calendarColumns({}).widths, Array(7).fill(128))
+  for (const width of [200, 700, 1031, 2062]) {
+    const layout = calendarColumns({ weekdayWidths: [200, 56, 128, 128, 128, 128, 128] }, width)
+    assert.ok(Math.abs(layout.offsets[7]! - (width - 135)) < .001)
+    assert.ok(layout.widths.every(value => value >= layout.minimum - .001))
+    if (width - 135 > 7 * 36) assert.ok(layout.widths[0]! > layout.widths[1]!)
+  }
+  for (const weights of [[NaN, -1, 0, Infinity], [1e308, 1, 1, 1, 1, 1, 1]]) {
+    const layout = calendarColumns({ weekdayWidths: weights })
+    assert.ok(layout.widths.every(value => Number.isFinite(value) && value >= 36 - .001))
+    assert.ok(Math.abs(layout.offsets[7]! - 896) < .001)
+  }
+})
 
 test('calendar uses real dates across months, leap years and year boundaries', () => {
   assert.equal(validCalendarDate('2026-02-29'), false)

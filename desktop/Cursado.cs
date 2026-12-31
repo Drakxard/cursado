@@ -222,7 +222,8 @@ internal static class Cursado {
             if (checkingUpdate || exiting || currentRelease == null) return;
             checkingUpdate = true;
             updateStatus.Enabled = false; updateStatus.Text = "Buscando actualizaciones…";
-            Form progress = null;
+            DesktopUpdateProgressDialog progress = null;
+            bool preparing = false;
             try {
                 if (pendingRelease != null) { if (manual) ShowPendingUpdate(); return; }
                 var candidate = await Task.Run(() => updates.Discover(currentRelease, DesktopUpdates.Download));
@@ -239,19 +240,27 @@ internal static class Cursado {
                 }
                 if (choice == DialogResult.Cancel || exiting) return;
                 bool restartWhenReady = choice == DialogResult.Yes;
+                preparing = true;
                 updateStatus.Text = "Descargando y preparando actualización…";
                 if (restartWhenReady) {
-                    progress = new Form { Text = "Actualizando Cursado", ClientSize = new Size(430, 155), StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
-                    progress.Controls.Add(new Label { Text = "Descargando y comprobando la nueva versión…\nCursado se reiniciará cuando esté lista.", Location = new Point(20, 20), Size = new Size(390, 45) });
-                    progress.Controls.Add(new ProgressBar { Style = ProgressBarStyle.Marquee, Location = new Point(20, 75), Size = new Size(390, 18) });
-                    var background = new Button { Text = "Continuar en segundo plano", AutoSize = true, Location = new Point(20, 110) };
-                    background.Click += delegate { progress.Close(); };
-                    progress.Controls.Add(background);
+                    progress = new DesktopUpdateProgressDialog();
                     progress.FormClosing += delegate { restartWhenReady = false; updateWindow = null; };
                     updateWindow = progress;
                     progress.Show();
                 }
-                var ready = await Task.Run(() => updates.Prepare(currentRelease, candidate, DesktopUpdates.Download, DesktopUpdates.SmokeCheck));
+                var bytes = new Progress<long>(received => {
+                    if (exiting) return;
+                    if (progress != null && !progress.IsDisposed) progress.UpdateDownload(received, candidate.size);
+                    updateStatus.Text = String.Format("Descargando actualización… {0}%", (int)(received * 100.0 / candidate.size));
+                });
+                var stages = new Progress<string>(message => {
+                    if (exiting) return;
+                    if (progress != null && !progress.IsDisposed) progress.UpdateStage(message);
+                    updateStatus.Text = message;
+                });
+                var ready = await Task.Run(() => updates.Prepare(currentRelease, candidate,
+                    (uri, file, maximum) => DesktopUpdates.Download(uri, file, maximum, (received, total) => ((IProgress<long>)bytes).Report(received)),
+                    DesktopUpdates.SmokeCheck, message => ((IProgress<string>)stages).Report(message)));
                 if (exiting) return;
                 bool restart = restartWhenReady;
                 if (progress != null) progress.Close();
@@ -264,7 +273,7 @@ internal static class Cursado {
                 if (exiting) return;
                 lock (this) { if (log != null) log.WriteLine("Actualizaciones: " + error.Message); }
                 if (progress != null) progress.Close();
-                if (manual || progress != null || updateStatus.Text.StartsWith("Descargando")) MessageBox.Show("No se pudo comprobar o descargar la actualización. Podés seguir usando Cursado y reintentar cuando tengas conexión.\n\n" + error.Message, "Cursado", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (manual || preparing) MessageBox.Show("No se pudo comprobar o descargar la actualización. Podés seguir usando Cursado y reintentar cuando tengas conexión.\n\n" + error.Message, "Cursado", MessageBoxButtons.OK, MessageBoxIcon.Information);
             } finally {
                 if (progress != null) progress.Dispose();
                 updateWindow = null;

@@ -38,6 +38,12 @@ internal sealed class DesktopUpdates {
     internal const string Feed = "https://github.com/Drakxard/cursado/releases/download/desktop-latest/desktop-update.json";
     internal const int RestartExitCode = 42;
     internal readonly string Root;
+    private string UpdateMutexName {
+        get {
+            using (var hash = SHA256.Create())
+                return @"Local\Cursado.Desktop.Update." + BitConverter.ToString(hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(Root.ToUpperInvariant()))).Replace("-", "");
+        }
+    }
     internal DesktopUpdates(string root) { Root = Path.GetFullPath(root); }
     internal static DesktopUpdates ForUser() {
         return new DesktopUpdates(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Cursado"));
@@ -72,17 +78,19 @@ internal sealed class DesktopUpdates {
             else File.Move(temporary, target);
         } finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
-    internal string Install(Stream archive, DesktopRelease release) {
+    internal string Install(Stream archive, DesktopRelease release, Action<string> stage = null) {
         using (var mutex = new Mutex(false, @"Local\Cursado.Extract." + release.sha256)) {
             try { mutex.WaitOne(); } catch (AbandonedMutexException) { }
             try {
                 if (Complete(release)) return VersionPath(release);
                 if (!archive.CanSeek || archive.Length != release.size) throw new InvalidDataException("La descarga está incompleta.");
                 archive.Position = 0;
+                if (stage != null) stage("Comprobando la descarga…");
                 string digest;
                 using (var hash = SHA256.Create()) digest = BitConverter.ToString(hash.ComputeHash(archive)).Replace("-", "").ToLowerInvariant();
                 if (digest != release.sha256) throw new InvalidDataException("La descarga no pasó la verificación SHA-256.");
                 archive.Position = 0;
+                if (stage != null) stage("Instalando la nueva versión…");
                 string versions = Path.Combine(Root, "versions"); Directory.CreateDirectory(versions);
                 string staging = Path.Combine(versions, ".install-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(staging);
@@ -142,9 +150,9 @@ internal sealed class DesktopUpdates {
         return candidate == null ? null : Prepare(current, candidate, download, smokeCheck);
     }
 
-    internal DesktopRelease Prepare(DesktopRelease current, DesktopRelease candidate, Action<Uri, string, long> download, Action<string> smokeCheck) {
+    internal DesktopRelease Prepare(DesktopRelease current, DesktopRelease candidate, Action<Uri, string, long> download, Action<string> smokeCheck, Action<string> stage = null) {
         Directory.CreateDirectory(Root);
-        using (var mutex = new Mutex(false, @"Local\Cursado.Desktop.Update")) {
+        using (var mutex = new Mutex(false, UpdateMutexName)) {
             bool acquired;
             try { acquired = mutex.WaitOne(0); } catch (AbandonedMutexException) { acquired = true; }
             if (!acquired) return null;
@@ -158,8 +166,9 @@ internal sealed class DesktopUpdates {
                 if (File.Exists(failed) && File.ReadAllText(failed) == candidate.sha256) return null;
                 if (!Complete(candidate)) {
                     download(new Uri(candidate.url), temporary + ".zip", candidate.size);
-                    using (var archive = File.OpenRead(temporary + ".zip")) Install(archive, candidate);
+                    using (var archive = File.OpenRead(temporary + ".zip")) Install(archive, candidate, stage);
                 }
+                if (stage != null) stage("Comprobando que Cursado pueda iniciarse…");
                 smokeCheck(VersionPath(candidate));
                 Activate(candidate);
                 return candidate;
@@ -170,6 +179,9 @@ internal sealed class DesktopUpdates {
         }
     }
     internal static void Download(Uri uri, string destination, long maximum) {
+        Download(uri, destination, maximum, null);
+    }
+    internal static void Download(Uri uri, string destination, long maximum, Action<long, long> progress) {
         ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
         var request = (HttpWebRequest)WebRequest.Create(uri);
         request.UserAgent = "Cursado-Desktop-Updater/1";
@@ -179,14 +191,23 @@ internal sealed class DesktopUpdates {
             if (response.ResponseUri.Scheme != "https" || response.ContentLength > maximum) throw new InvalidDataException("Descarga de actualización inválida.");
             using (var input = response.GetResponseStream())
             using (var output = File.Create(destination)) {
-                byte[] buffer = new byte[65536]; int count; long total = 0;
-                while ((count = input.Read(buffer, 0, buffer.Length)) > 0) {
-                    total += count;
-                    if (total > maximum) throw new InvalidDataException("La descarga supera el tamaño esperado.");
-                    output.Write(buffer, 0, count);
-                }
+                CopyDownload(input, output, maximum, progress);
             }
         }
+    }
+    internal static void CopyDownload(Stream input, Stream output, long maximum, Action<long, long> progress) {
+        byte[] buffer = new byte[65536]; int count; long total = 0;
+        var clock = Stopwatch.StartNew();
+        if (progress != null) progress(0, maximum);
+        while ((count = input.Read(buffer, 0, buffer.Length)) > 0) {
+            total += count;
+            if (total > maximum) throw new InvalidDataException("La descarga supera el tamaño esperado.");
+            output.Write(buffer, 0, count);
+            if (progress != null && clock.ElapsedMilliseconds >= 100) {
+                progress(total, maximum); clock.Restart();
+            }
+        }
+        if (progress != null) progress(total, maximum);
     }
     internal static void SmokeCheck(string directory) {
         using (var process = Process.Start(new ProcessStartInfo {

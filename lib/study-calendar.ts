@@ -1,6 +1,8 @@
-export type CalendarDuration = 1 | 2 | 3
+export type CalendarDuration = number
 export type CalendarTask = {
   id: string; title: string; startDate: string; duration: CalendarDuration; color: string
+  /** Tasks from one dropped text block share their insertion identity and pastel color. */
+  insertionId?: string
   /** Native text objects, one per weekly segment. Absent on older calendars. */
   blockIds?: string[]
   fontSize?: number; fontFamily?: string; bold?: boolean; italic?: boolean; minimumHeight?: number
@@ -9,12 +11,41 @@ export type StudyCalendar = {
   startDate: string
   endDate: string
   weekdayColors: string[]
+  /** Relative column widths; absent on calendars created with equal days. */
+  weekdayWidths?: number[]
   completionIcon: 'cross' | 'check' | 'dot'
   tasks: CalendarTask[]
 }
 
 export const CALENDAR_COLORS = ['#61d36b', '#dfccfc', '#f9bfeb', '#ffe1c5', '#fac6c2', '#b3b3b3', '#747474']
 export const CALENDAR_WEEKDAYS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']
+export const CALENDAR_INSERTION_COLORS = ['#deebff', '#ffdfc4', '#d5f1df', '#e9dcfa', '#fff1b8', '#f9dbe7', '#cff1ef', '#efe2d1']
+export function nextCalendarInsertionColor(calendar: Pick<StudyCalendar, 'tasks'>): string {
+  const used = new Set(calendar.tasks.map(task => task.color.toLowerCase()))
+  const unused = CALENDAR_INSERTION_COLORS.find(color => !used.has(color))
+  if (unused) return unused
+  const previous = calendar.tasks.at(-1)?.color.toLowerCase() || ''
+  return CALENDAR_INSERTION_COLORS[(CALENDAR_INSERTION_COLORS.indexOf(previous) + 1) % CALENDAR_INSERTION_COLORS.length]!
+}
+export function calendarColumns(calendar: Pick<StudyCalendar, 'weekdayWidths'>, width = 1031) {
+  const total = Math.max(1, width - 135), minimum = Math.min(36, total / 7)
+  const weights = Array.from({ length: 7 }, (_, i) => {
+    const value = calendar.weekdayWidths?.[i]
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 1
+  })
+  const largest = Math.max(...weights), sum = weights.reduce((a, b) => a + b / largest, 0)
+  const widths = weights.map(value => value / largest / sum * total)
+  // Keep small columns usable, redistributing space only from columns above the minimum.
+  for (let pass = 0; pass < 7; pass++) {
+    const deficit = widths.reduce((sum, value) => sum + Math.max(0, minimum - value), 0)
+    if (deficit < .0001) break
+    const surplus = widths.reduce((sum, value) => sum + Math.max(0, value - minimum), 0)
+    for (let i = 0; i < 7; i++) widths[i] = widths[i]! < minimum ? minimum : widths[i]! - (surplus ? deficit * (widths[i]! - minimum) / surplus : 0)
+  }
+  const offsets = [0]
+  for (const value of widths) offsets.push(offsets.at(-1)! + value)
+  return { widths, offsets, minimum }
+}
 const DAY = 86400000
 export function localCalendarDate(now = new Date()): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
@@ -29,6 +60,31 @@ export function calendarMonday(date: string): string {
   return addCalendarDays(date, -((new Date(date).getUTCDay() + 6) % 7))
 }
 export function calendarDayDistance(from: string, to: string): number { return Math.round((Date.parse(to) - Date.parse(from)) / DAY) }
+/** Removing a task closes its time slot only inside its insertion group. */
+export function removeCalendarTasks(calendar: StudyCalendar, removed: ReadonlySet<string>): StudyCalendar {
+  const shifts = new Map<string, number>()
+  const tasks: CalendarTask[] = []
+  for (const task of calendar.tasks) {
+    const group = task.insertionId || task.id
+    if (removed.has(task.id)) { shifts.set(group, (shifts.get(group) || 0) + task.duration); continue }
+    const shift = shifts.get(group) || 0
+    tasks.push(shift ? { ...task, startDate: addCalendarDays(task.startDate, -shift) } : task)
+  }
+  return { ...calendar, tasks }
+}
+
+/** Keep the whole group inside the calendar, preserving every following task. */
+export function retimeCalendarTask(calendar: StudyCalendar, taskId: string, duration: number): StudyCalendar {
+  const index = calendar.tasks.findIndex(task => task.id === taskId), task = calendar.tasks[index]
+  if (!task || !Number.isFinite(duration)) return calendar
+  const following = calendar.tasks.slice(index + 1).filter(next => task.insertionId && next.insertionId === task.insertionId)
+  const end = [task, ...following].map(next => addCalendarDays(next.startDate, next.duration - 1)).sort().at(-1)!
+  const maximum = Math.max(1, task.duration + calendarDayDistance(end, calendar.endDate))
+  const actual = Math.max(1, Math.min(Math.round(duration), maximum)), shift = actual - task.duration
+  if (!shift) return calendar
+  return { ...calendar, tasks: calendar.tasks.map((next, position) => position === index ? { ...next, duration: actual }
+    : position > index && task.insertionId && next.insertionId === task.insertionId ? { ...next, startDate: addCalendarDays(next.startDate, shift) } : next) }
+}
 export function newStudyCalendar(today = localCalendarDate()): StudyCalendar {
   return { startDate: today, endDate: '', weekdayColors: [...CALENDAR_COLORS], completionIcon: 'cross', tasks: [] }
 }
@@ -56,7 +112,7 @@ export function calendarSegments(calendar: StudyCalendar, monday: string): Calen
   return segments
 }
 export function distributeCalendarText(calendar: StudyCalendar, text: string, startDate: string, duration: CalendarDuration,
-  id: () => string, color = '#deebff') {
+  id: () => string, color = nextCalendarInsertionColor(calendar)) {
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
   if (![1, 2, 3].includes(duration) || startDate < calendar.startDate || startDate > calendar.endDate) {
     return { tasks: [] as CalendarTask[], remaining: lines, clipped: false }

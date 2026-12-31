@@ -31,9 +31,30 @@ internal static class UpdateHarness {
     private static void Main(string[] args) {
         string root = args[0]; Directory.CreateDirectory(root);
         var store = new DesktopUpdates(root);
+        var reports = new System.Collections.Generic.List<long>();
+        byte[] payload = new byte[200000];
+        using (var source = new MemoryStream(payload))
+        using (var output = new MemoryStream()) {
+            DesktopUpdates.CopyDownload(source, output, payload.Length, (received, total) => {
+                Assert(total == payload.Length, "Progress uses the manifest size");
+                Assert(reports.Count == 0 || received >= reports[reports.Count - 1], "Progress never moves backwards");
+                reports.Add(received);
+            });
+            Assert(output.Length == payload.Length && reports[0] == 0 && reports[reports.Count - 1] == payload.Length, "Progress spans the actual transfer");
+        }
+        Reject(() => {
+            using (var source = new MemoryStream(payload))
+            using (var output = new MemoryStream()) DesktopUpdates.CopyDownload(source, output, 100, null);
+        }, "oversized download");
+        long partial = -1;
+        using (var source = new MemoryStream(new byte[10]))
+        using (var output = new MemoryStream()) DesktopUpdates.CopyDownload(source, output, 100, (received, total) => partial = received);
+        Assert(partial == 10, "Interrupted downloads never report all expected bytes");
         byte[] initialBytes = Package(null, true);
         var initial = Release(initialBytes, 1);
-        using (var input = new MemoryStream(initialBytes)) store.Install(input, initial);
+        var installStages = new System.Collections.Generic.List<string>();
+        using (var input = new MemoryStream(initialBytes)) store.Install(input, initial, installStages.Add);
+        Assert(installStages.Count == 2 && installStages[0].Contains("Comprobando") && installStages[1].Contains("Instalando"), "Integrity check precedes installation");
         store.Activate(initial);
         Assert(store.Select(initial).sha256 == initial.sha256, "Bundled version available offline");
 
@@ -101,7 +122,9 @@ internal static class UpdateHarness {
         Assert(File.ReadAllText(Path.Combine(root, "active.json")) == pointerBefore, "Interrupted download never activates");
         Reject(() => store.Check(initial, download, path => { throw new IOException("smoke check failed"); }), "failed smoke check");
         Assert(File.ReadAllText(Path.Combine(root, "active.json")) == pointerBefore, "Failed new application never activates");
-        var ready = store.Prepare(initial, discovered, download, path => { checks++; DesktopUpdates.ValidateFiles(path); });
+        var stages = new System.Collections.Generic.List<string>();
+        var ready = store.Prepare(initial, discovered, download, path => { checks++; DesktopUpdates.ValidateFiles(path); }, stages.Add);
+        Assert(stages.Count == 1 && stages[0].Contains("iniciarse"), "Already installed update reports its startup check");
         Assert(ready.sha256 == next.sha256 && checks == 1, "Validated package activates atomically");
         Assert(store.Select(initial).sha256 == next.sha256, "Same old launcher opens the updated package");
         int priorPayloads = payloads;

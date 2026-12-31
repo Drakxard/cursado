@@ -10,7 +10,7 @@ test('calendar preview, drag distribution, undo, persistence, sync and uniform l
       import * as Y from './pizarra-sync/packages/client-web/node_modules/yjs';
       import { Awareness } from './pizarra-sync/packages/client-web/node_modules/y-protocols/awareness';
       import { addObject, objectsMap, orderArray } from './pizarra-sync/packages/shared/src/schema';
-      import { TextLayer } from './pizarra-sync/packages/client-web/src/text-layer';
+      import { TextLayer, BRANCH_LAYOUT_ORIGIN } from './pizarra-sync/packages/client-web/src/text-layer';
       import { showCalendarCreator, commitCalendarDrop, ensureCalendarTextBlocks, reflowCalendarTextBlocks } from './pizarra-sync/packages/client-web/src/study-calendar';
       import { newStudyCalendar } from './lib/study-calendar';
       const doc = new Y.Doc(); window.doc = doc;
@@ -29,7 +29,10 @@ test('calendar preview, drag distribution, undo, persistence, sync and uniform l
             runs:[{text}], fontFamily:'Arial', fontSize:20, align:'left', authorId:'test' });
         });
       };
-      window.undoManager = new Y.UndoManager([objectsMap(doc), orderArray(doc)], {captureTimeout:0});
+      window.undoManager = new Y.UndoManager([objectsMap(doc), orderArray(doc)], {
+        captureTimeout:0, trackedOrigins:new Set([null,BRANCH_LAYOUT_ORIGIN]),
+        captureTransaction: transaction => { undoManager.captureTimeout = transaction.origin === BRANCH_LAYOUT_ORIGIN ? Infinity : 0; return true }
+      });
       window.dragTo = date => {
         const cell = document.querySelector('[data-id=calendar] [data-calendar-date="'+date+'"]');
         const r = cell.getBoundingClientRect();
@@ -96,14 +99,25 @@ test('calendar preview, drag distribution, undo, persistence, sync and uniform l
   await expect(calendar.locator('.study-calendar-week')).toHaveCount(2)
   await expect(calendar.locator('[data-calendar-date="2026-12-28"] .study-calendar-completed')).toHaveCount(1)
   await expect(calendar.locator('[data-calendar-date="2026-12-30"] .study-calendar-completed')).toHaveCount(0)
-  await page.evaluate(() => { undoManager.clear(); dragTo('2027-01-03') })
-  await expect(calendar.locator('.calendar-drop-target')).toHaveCount(1)
+  await page.evaluate(() => {
+    undoManager.clear(); layer.selectText('source'); layer.beginMove({x:30,y:340});
+    const rect = document.querySelector('[data-id="calendar"]').getBoundingClientRect();
+    layer.moveTo({x:(rect.left + 10 - camera.x) / camera.scale,y:(rect.top + 10 - camera.y) / camera.scale});
+  })
+  await expect(calendar).toHaveClass(/calendar-drop-target/)
+  await expect(calendar.locator('.study-calendar-day.calendar-drop-target')).toHaveCount(0)
   await page.evaluate(() => finishDrag())
+  await expect(page.getByRole('dialog', { name: '¿Cada cuántos días colocar los temas?' })).toBeVisible()
+  await expect(page.getByLabel('Empezar desde')).toHaveValue('2026-12-30')
   await page.getByRole('button', { name: 'Cancelar', exact: true }).click()
   assert.equal(await page.evaluate(() => doc.getMap('objects').get('source').get('x')), 20)
   assert.equal(await page.evaluate(() => undoManager.undoStack.length), 0)
 
   await page.evaluate(() => { dragTo('2027-01-03'); finishDrag() })
+  await expect(page.getByLabel('Empezar desde')).toHaveValue('2026-12-30')
+  await page.getByLabel('Empezar desde').fill('2027-01-11')
+  await expect(page.getByRole('button', { name: '3d', exact: true })).toBeDisabled()
+  await page.getByLabel('Empezar desde').fill('2027-01-03')
   await page.getByRole('button', { name: '3d', exact: true }).click()
   assert.deepEqual(errors, [])
   assert.equal(await page.evaluate(() => doc.getMap('objects').get('calendar').get('study').calendar.tasks.length), 3)
@@ -118,6 +132,74 @@ test('calendar preview, drag distribution, undo, persistence, sync and uniform l
   assert.equal(await page.evaluate(() => doc.getMap('objects').get('source').get('runs')[0].text.split('\n').length), 4)
   await page.evaluate(() => undoManager.redo())
   await expect(page.locator('.komu-text[data-calendar-task]')).toHaveCount(4)
+
+  // Column dividers resize adjacent days; previews never enter document history.
+  const day = calendar.locator('.study-calendar-day').nth(1)
+  const originalWidth = await day.evaluate(el => el.getBoundingClientRect().width)
+  const taskBefore = await page.evaluate(() => {
+    const task = doc.getMap('objects').get('calendar').get('study').calendar.tasks[0]
+    return { id: task.blockIds[1], width: doc.getMap('objects').get(task.blockIds[1]).get('width') }
+  })
+  await page.evaluate(() => undoManager.clear())
+  const divider = () => calendar.getByRole('separator', { name: 'Ancho de Martes', exact: true })
+  let handle = await divider().boundingBox()
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + 20); await page.mouse.down()
+  await page.mouse.move(handle.x + handle.width / 2 + 60, handle.y + 20, { steps: 5 })
+  assert.ok(Math.abs(await day.evaluate(el => el.getBoundingClientRect().width) - originalWidth - 60) < 1)
+  assert.equal(await page.evaluate(() => doc.getMap('objects').get('calendar').get('study').calendar.weekdayWidths), undefined)
+  await page.mouse.up()
+  assert.equal(await page.evaluate(() => undoManager.undoStack.length), 1)
+  assert.ok(Math.abs(await page.evaluate(id => doc.getMap('objects').get(id).get('width'), taskBefore.id) - taskBefore.width - 60) < 1)
+  assert.equal(await page.evaluate(() => roundtrip()), true)
+  await page.evaluate(() => undoManager.undo())
+  assert.ok(Math.abs(await day.evaluate(el => el.getBoundingClientRect().width) - originalWidth) < 1)
+  await page.evaluate(() => undoManager.redo())
+  assert.ok(Math.abs(await day.evaluate(el => el.getBoundingClientRect().width) - originalWidth - 60) < 1)
+
+  handle = await divider().boundingBox()
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + 20); await page.mouse.down()
+  await page.mouse.move(handle.x + handle.width / 2 + 20, handle.y + 20)
+  await page.keyboard.press('Escape'); await page.mouse.up()
+  assert.ok(Math.abs(await day.evaluate(el => el.getBoundingClientRect().width) - originalWidth - 60) < 1)
+
+  await page.evaluate(() => { camera.scale = .5; layer.render() })
+  handle = await divider().boundingBox()
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + 10); await page.mouse.down()
+  await page.mouse.move(handle.x + handle.width / 2 - 20, handle.y + 10); await page.mouse.up()
+  assert.ok(Math.abs(await page.evaluate(() => doc.getMap('objects').get('calendar').get('study').calendar.weekdayWidths[1]) - originalWidth - 20) < 1)
+  await page.evaluate(() => { camera.scale = 1; layer.render() })
+  handle = await divider().boundingBox()
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + 20); await page.mouse.down()
+  await page.mouse.move(0, handle.y + 20); await page.mouse.up()
+  assert.ok(Math.abs(await day.evaluate(el => el.getBoundingClientRect().width) - 36) < 1)
+
+  // Separate drops use distinct pastels even when the source has a dark background.
+  await page.evaluate(() => {
+    doc.transact(() => {
+      const source = doc.getMap('objects').get('source')
+      source.set('runs', [{text:'Probabilidad y Bayes\nVariables aleatorias'}]); source.set('bg', '#102030')
+    });
+    undoManager.clear(); drop('2027-01-04', 1)
+  })
+  const groups = await page.evaluate(() => {
+    const objects = doc.getMap('objects'), tasks = objects.get('calendar').get('study').calendar.tasks
+    return tasks.map(task => ({ color: task.color, insertionId: task.insertionId,
+      backgrounds: task.blockIds.map(id => objects.get(id).get('bg')) }))
+  })
+  assert.equal(groups.length, 5)
+  assert.ok(groups.slice(0, 3).every(task => task.insertionId === groups[0].insertionId && task.color === groups[0].color))
+  assert.ok(groups.slice(3).every(task => task.insertionId === groups[3].insertionId && task.color === groups[3].color))
+  assert.notEqual(groups[0].insertionId, groups[3].insertionId)
+  assert.notEqual(groups[0].color, groups[3].color)
+  assert.notEqual(groups[3].color, '#102030')
+  assert.ok(groups.every(task => task.backgrounds.every(bg => bg === task.color)))
+  assert.equal(await page.evaluate(() => roundtrip()), true)
+  assert.equal(await page.evaluate(() => undoManager.undoStack.length), 1)
+  await page.evaluate(() => undoManager.undo())
+  assert.equal(await page.evaluate(() => doc.getMap('objects').get('calendar').get('study').calendar.tasks.length), 3)
+  await page.evaluate(() => undoManager.redo())
+  assert.equal(await page.evaluate(() => doc.getMap('objects').get('calendar').get('study').calendar.tasks[3].color), groups[3].color)
+  assert.equal(await page.evaluate(() => doc.getMap('objects').get('calendar').get('study').calendar.tasks[3].insertionId), groups[3].insertionId)
 
   // Long content sets a common day size throughout the calendar, including split segments.
   await page.evaluate(() => {

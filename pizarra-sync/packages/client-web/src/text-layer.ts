@@ -1,7 +1,7 @@
 import { BranchLayer, type BranchRect } from './branch-layer';
 import { paintStudy } from "./study-render";
-import { chooseCalendarDuration, commitCalendarDrop, calendarNotice, paintCalendar, synchronizeCalendarTextBlocks, reflowCalendarTextBlocks, calendarTextVisible } from './study-calendar';
-import { localCalendarDate } from '../../../../lib/study-calendar';
+import { chooseCalendarDuration, commitCalendarDrop, calendarNotice, paintCalendar, addCalendarColumnHandles, synchronizeCalendarTextBlocks, reflowCalendarTextBlocks, calendarTextVisible, calendarTaskContext, calendarTaskSelection, commitCalendarTaskDuration, beginCalendarTaskDurationResize, showCalendarDayColors } from './study-calendar';
+import { localCalendarDate, retimeCalendarTask } from '../../../../lib/study-calendar';
 import { studyPdfRuns } from './study-pdf-link';
 import { readToolSettings, saveToolSettings } from './tool-settings';
 // src/text-layer.ts — the board's text objects as an HTML overlay (display boxes + the editor).
@@ -494,9 +494,12 @@ export class TextLayer {
   private readonly selected = new Set<string>();
   /** In-progress drag of the text selection (world-space offset from the grab point). */
   private moveState: { startX: number; startY: number; dx: number; dy: number } | null = null;
-  private calendarDrop: { sourceId: string; calendarId: string; date: string } | null = null;
+  private calendarDrop: { sourceId: string; calendarId: string } | null = null;
   private calendarDropCell: HTMLElement | null = null;
   private calendarDialog: (() => void) | null = null;
+  private calendarColumnDrag: (() => void) | null = null;
+  private calendarTaskDrag: (() => void) | null = null;
+  private calendarDayMenu: (() => void) | null = null;
   private calendarTimer: number;
   private branchMoveIds = new Set<string>();
   /** Stamps stuck to a host that's being dragged — they glide along live (committed via the schema). */
@@ -537,6 +540,7 @@ export class TextLayer {
     opts.container.addEventListener('pointerdown', this.finishCameraMotion, true);
     // Links share the canvas hit surface, so distinguish a click from a drag.
     opts.container.addEventListener('pointerdown', this.onLinkDown, true);
+    opts.container.addEventListener('dblclick', this.onCalendarDayDblClick, true);
     window.addEventListener('pointermove', this.onLinkMove, true);
     window.addEventListener('pointerup', this.onLinkUp, true);
     window.addEventListener('pointercancel', this.onLinkUp, true);
@@ -1162,7 +1166,10 @@ export class TextLayer {
   private paint(el: HTMLElement, obj: TextObject): void {
     if (this.paintedText.get(el) === obj && (obj.study?.kind !== 'calendar' || el.dataset.calendarToday === localCalendarDate())) return;
     this.paintedText.set(el, obj);
-    if (paintStudy(el, obj)) return;
+    if (paintStudy(el, obj)) {
+      if (obj.study?.kind === 'calendar') this.bindCalendarColumns(el, obj);
+      return;
+    }
     const runs = obj.study?.kind === 'pdf' ? studyPdfRuns(obj.id, obj.runs) : obj.runs;
     // A shape wraps its label in an inner `.komu-text-body` (matching the editor) so the centred
     // empty-state placeholder lines up with where the caret/text sits when you edit it.
@@ -1804,7 +1811,11 @@ export class TextLayer {
       // Width changes reflow tasks in world units; camera zoom alone never reflows text.
       if (width != null && el.dataset.calendarWidth !== String(width)) {
         const study = this.objects.get(el.dataset.id!)?.get('study') as any;
-        if (study?.calendar) paintCalendar(el, study.calendar, width);
+        if (study?.calendar) {
+          paintCalendar(el, study.calendar, width);
+          const object = this.readObj(el.dataset.id!);
+          if (object?.type === 'text') this.bindCalendarColumns(el, object);
+        }
         el.dataset.calendarWidth = String(width);
       }
     } else if (isShape && height != null) {
@@ -2904,6 +2915,21 @@ export class TextLayer {
     const href = link && safeHref(link.getAttribute('href') || '');
     if (href) this.linkPress = { pointer: event.pointerId, x: event.clientX, y: event.clientY, href, moved: false };
   };
+  private readonly onCalendarDayDblClick = (event: MouseEvent): void => {
+    if (event.button !== 0 || this.opts.canOpenLink?.() === false || (event.target as Element)?.closest('button,input,[contenteditable],.komu-text-resize')) return;
+    const bounds = this.opts.container.getBoundingClientRect(), cam = this.opts.camera();
+    const id = this.hitTest({ x: (event.clientX - bounds.left - cam.x) / cam.scale, y: (event.clientY - bounds.top - cam.y) / cam.scale });
+    const object = id ? this.readObj(id) : null, host = id ? this.els.get(id) : null;
+    if (object?.type !== 'text' || object.study?.kind !== 'calendar' || object.locked || !host) return;
+    const day = [...host.querySelectorAll<HTMLElement>('[data-weekday]')].find(day => {
+      const rect = day.getBoundingClientRect();
+      return event.clientX >= rect.left && event.clientX < rect.right && event.clientY >= rect.top && event.clientY < rect.bottom;
+    });
+    if (!day) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    this.cancelMove(); this.calendarDayMenu?.();
+    this.calendarDayMenu = showCalendarDayColors(this.opts.doc, object.id, Number(day.dataset.weekday), event.clientX, event.clientY);
+  };
   private readonly onLinkMove = (event: PointerEvent): void => {
     const press = this.linkPress;
     if (press?.pointer === event.pointerId && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 5) press.moved = true;
@@ -3497,6 +3523,17 @@ export class TextLayer {
     this.calendarDropCell = null; this.calendarDrop = null;
   }
 
+  private bindCalendarColumns(host: HTMLElement, object: TextObject): void {
+    addCalendarColumnHandles(host, object, this.opts.doc, () => this.opts.canOpenLink?.() !== false,
+      cancel => { this.calendarColumnDrag?.(); this.calendarColumnDrag = cancel; },
+      () => {
+        this.calendarColumnDrag = null;
+        if (this.destroyed) return;
+        this.paintedText.delete(host);
+        this.render(); this.refreshSelectionChrome();
+      });
+  }
+
   private updateCalendarDrop(world: { x: number; y: number }): void {
     this.clearCalendarDrop();
     if (!this.moveState || this.selected.size !== 1) return;
@@ -3505,15 +3542,13 @@ export class TextLayer {
     if (source?.type !== 'text' || source.study || source.groupId || source.locked || !source.runs.some(run => run.text.trim())) return;
     const bounds = this.opts.container.getBoundingClientRect(), cam = this.opts.camera();
     const x = bounds.left + cam.x + world.x * cam.scale, y = bounds.top + cam.y + world.y * cam.scale;
-    // Inspect calendar cells directly: the dragged text may cover the pointer's hit target.
+    // Target the entire calendar, including its header and month gutter, without picking a day.
     for (const [calendarId, host] of [...this.els].reverse()) {
       if (host.dataset.study !== 'calendar' || !host.isConnected || host.style.display === 'none' || this.objects.get(calendarId)?.get('locked')) continue;
-      for (const cell of host.querySelectorAll<HTMLElement>('.study-calendar-day[data-in-range="true"]')) {
-        const rect = cell.getBoundingClientRect();
-        if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) {
-          this.calendarDrop = { sourceId, calendarId, date: cell.dataset.calendarDate! };
-          this.calendarDropCell = cell; cell.classList.add('calendar-drop-target'); return;
-        }
+      const rect = host.getBoundingClientRect();
+      if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) {
+        this.calendarDrop = { sourceId, calendarId };
+        this.calendarDropCell = host; host.classList.add('calendar-drop-target'); return;
       }
     }
   }
@@ -3542,9 +3577,12 @@ export class TextLayer {
     if (mv && drop && Math.hypot(mv.dx, mv.dy) > .01) {
       this.cancelMove();
       this.calendarDialog?.();
-      this.calendarDialog = chooseCalendarDuration(duration => {
+      const target = this.readObj(drop.calendarId);
+      const calendar = target?.type === 'text' ? target.study?.calendar : undefined;
+      if (!calendar) return;
+      this.calendarDialog = chooseCalendarDuration(calendar, (duration, startDate) => {
         this.calendarDialog = null;
-        const result = commitCalendarDrop(this.opts.doc, drop.sourceId, drop.calendarId, drop.date, duration);
+        const result = commitCalendarDrop(this.opts.doc, drop.sourceId, drop.calendarId, startDate, duration);
         if (result && (result.remaining.length || result.clipped)) calendarNotice(`${result.tasks.length === 1 ? 'Se asignó 1 tarea' : `Se asignaron ${result.tasks.length} tareas`} hasta la fecha final.${result.clipped ? ' La última tarea se recortó al último día.' : ''}${result.remaining.length ? ` ${result.remaining.length === 1 ? 'Queda 1 línea sin asignar' : `Quedan ${result.remaining.length} líneas sin asignar`} en el bloque original.` : ''}`);
         this.render(); this.refreshSelectionChrome();
       }, () => { this.calendarDialog = null; });
@@ -4257,6 +4295,10 @@ export class TextLayer {
 
   /** Show + position the handle box over the single selected box (hidden for 0 / many / editing). */
   private updateResizeChrome(): void {
+    if (this.edit) {
+      this.resizeEl?.querySelector('.study-calendar-task-duration')?.remove();
+      this.resizeEl?.classList.remove('komu-text-resize-calendar-task');
+    }
     // A shape's editor still exposes its box handles. Grabbing one saves the
     // text and hands the same gesture to the normal object resize operation.
     const editing = this.edit;
@@ -4341,6 +4383,41 @@ export class TextLayer {
     }
     this.updateGroupChrome(); // the multi-node group's own transform box (2+ selected)
     this.updateConnectorDots(); // dots also show in connector mode with no/multi selection
+    this.updateCalendarTaskControls();
+  }
+
+  private updateCalendarTaskControls(): void {
+    const box = this.resizeEl;
+    if (!box) return;
+    box.querySelector('.study-calendar-task-duration')?.remove();
+    const context = box.style.display !== 'none' && !this.edit ? calendarTaskContext(this.opts.doc, box.dataset.id || '') : null;
+    box.classList.toggle('komu-text-resize-calendar-task', !!context);
+    const handle = box.querySelector<HTMLElement>('.h-e');
+    if (handle) for (const attribute of ['role', 'aria-label', 'aria-valuenow', 'tabindex', 'title']) handle.removeAttribute(attribute);
+    if (handle) handle.onkeydown = null;
+    if (!context || context.host.locked || context.block.get('locked')) return;
+    const id = box.dataset.id!, duration = context.task.duration;
+    const change = (days: number) => {
+      const next = commitCalendarTaskDuration(this.opts.doc, id, days);
+      if (next) this.selectText(next);
+      this.refreshSelectionChrome();
+    };
+    const controls = document.createElement('div'); controls.className = 'study-calendar-task-duration';
+    controls.setAttribute('role', 'group'); controls.setAttribute('aria-label', 'Duración de la tarea');
+    const minus = document.createElement('button'); minus.type = 'button'; minus.textContent = '−'; minus.setAttribute('aria-label', 'Reducir un día'); minus.disabled = duration <= 1;
+    const label = document.createElement('span'); label.textContent = `${duration} ${duration === 1 ? 'día' : 'días'}`;
+    const plus = document.createElement('button'); plus.type = 'button'; plus.textContent = '+'; plus.setAttribute('aria-label', 'Extender un día');
+    plus.disabled = retimeCalendarTask(context.calendar, context.task.id, duration + 1) === context.calendar;
+    minus.onclick = () => change(duration - 1); plus.onclick = () => change(duration + 1);
+    controls.onpointerdown = event => event.stopPropagation(); controls.onkeydown = event => event.stopPropagation();
+    controls.append(minus, label, plus); box.append(controls);
+    if (handle) {
+      handle.tabIndex = 0; handle.setAttribute('role', 'slider'); handle.setAttribute('aria-label', 'Duración en días'); handle.setAttribute('aria-valuenow', String(duration));
+      handle.title = 'Arrastrá para extender o reducir los días de esta tarea';
+      handle.onkeydown = event => {
+        if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') { event.preventDefault(); event.stopPropagation(); change(duration + (event.key === 'ArrowRight' ? 1 : -1)); }
+      };
+    }
   }
 
   /** True while the board-wide selection spans 2+ nodes (a group). The canvas drives this; in a group
@@ -4442,6 +4519,23 @@ export class TextLayer {
     if (!id) return;
     const m = this.objects.get(id);
     const obj = m ? readObject(m) : null;
+    if (obj?.type === 'text' && obj.study?.kind === 'calendar-task' && handle === 'e') {
+      const context = calendarTaskContext(this.opts.doc, id), host = context ? this.els.get(context.host.id) : null;
+      if (!context || !host || context.host.locked || obj.locked || this.opts.canOpenLink?.() === false) return;
+      this.calendarTaskDrag?.();
+      this.calendarTaskDrag = beginCalendarTaskDurationResize(e, host, this.opts.doc, id, () => {
+        this.calendarTaskDrag = null;
+        if (this.destroyed) return;
+        this.paintedText.delete(host); this.render();
+        const next = this.objects.has(id) ? id : calendarTaskSelection(this.opts.doc, context.host.id, context.task.id);
+        if (next) this.selectText(next);
+        this.refreshSelectionChrome();
+      }, days => {
+        const label = this.resizeEl?.querySelector('.study-calendar-task-duration span');
+        if (label) label.textContent = `${days} ${days === 1 ? 'día' : 'días'}`;
+      });
+      return;
+    }
     const size = this.sizes.get(id);
     if (!size) return;
     this.transformAttached = this.attachedStampsOf(new Set([id])); // stamps that glide with the host
@@ -5575,6 +5669,8 @@ export class TextLayer {
     this.destroyed = true;
     clearInterval(this.calendarTimer);
     this.calendarDialog?.();
+    this.calendarColumnDrag?.();
+    this.calendarTaskDrag?.(); this.calendarDayMenu?.();
     this.pendingBranchLayouts.clear();
     window.removeEventListener("pointermove", this.onGroupResizeMove);
     window.removeEventListener("pointerup", this.onGroupResizeUp);
@@ -5601,6 +5697,7 @@ export class TextLayer {
     this.bar.destroy();
     this.branches.destroy();
     this.opts.container.removeEventListener('pointerdown', this.onLinkDown, true);
+    this.opts.container.removeEventListener('dblclick', this.onCalendarDayDblClick, true);
     window.removeEventListener('pointermove', this.onLinkMove, true);
     window.removeEventListener('pointerup', this.onLinkUp, true);
     window.removeEventListener('pointercancel', this.onLinkUp, true);

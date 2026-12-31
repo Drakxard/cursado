@@ -54,6 +54,7 @@ import {
 import { EXPORT_SCALE, rasterBoardSvg, renderBoardTiles, type ExportOptions, type ExportTile } from "./board-export";
 import { ViewportController } from "./viewport";
 import { BRANCH_LAYOUT_ORIGIN, CONNECTOR_DOT_GAP, TextLayer } from "./text-layer";
+import { calendarSelectionAfterDelete, calendarTaskSelection } from './study-calendar';
 import { ConnectorBar } from "./connector-bar";
 import { ROTATE_CURSORS, type RotateCorner } from "./cursors";
 import { safePhotoUrl } from "./util";
@@ -2302,8 +2303,13 @@ export class BoardCanvas {
         const root = index.groupRoots.get(id) ?? id;
         for (const child of index.descendants(root)) targets.add(child);
       }
+      const next = calendarSelectionAfterDelete(this.opts.doc, [...targets]);
       this.clearSelection();
       deleteObjects(this.opts.doc, targets);
+      if (next) {
+        const id = calendarTaskSelection(this.opts.doc, next.calendarId, next.taskId);
+        if (id) this.selectById(id);
+      }
     };
     const index = this.textLayer.branches.index;
     const hasContents = ids.some(id => index.children.get(index.groupRoots.get(id) ?? id)?.length);
