@@ -2,12 +2,13 @@ import type * as Y from 'yjs'
 import { objectsMap, addText, deleteObject, deleteObjects, readObject, type TextObject } from '@komuboard/shared'
 import {
   CALENDAR_WEEKDAYS, addCalendarDays, calendarDayDistance, calendarWeeks, calendarSegments, calendarColumns, distributeCalendarText, removeCalendarTasks, retimeCalendarTask,
-  localCalendarDate, newStudyCalendar, validCalendarDate, type StudyCalendar, type CalendarDuration,
+  localCalendarDate, newStudyCalendar, nextCalendarInsertionColor, validCalendarDate, type StudyCalendar, type CalendarDuration,
 } from '../../../../lib/study-calendar'
 import './study-calendar.css'
 import { SWATCHES } from './palette'
 
 const MONTHS = ['ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO', 'JULIO', 'AGOSTO', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE']
+const CALENDAR_ENTRY_HEIGHT = 36
 const element = <K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = '') => {
   const el = document.createElement(tag); el.className = className; el.textContent = text; return el
 }
@@ -23,8 +24,8 @@ export function calendarTextLayout(calendar: StudyCalendar, width = 1031, today 
   // The host may not be mounted yet, so use an off-screen measurement container.
   const measure = element('div', 'study-calendar')
   Object.assign(measure.style, { position: 'fixed', left: '-100000px', top: '0', visibility: 'hidden' })
-  let laneHeight = 44, maxLanes = 1
-  const probes: HTMLElement[] = []
+  let laneHeight = 44, maxLanes = 1, manualLaneHeight = 36, manualLanes = 0
+  const probes: { node: HTMLElement; manual: boolean }[] = []
   for (const segments of weekSegments) for (const segment of segments) {
     const probe = element('div', 'komu-text shape', segment.task.title)
     probe.style.width = `${Math.max(1, offsets[segment.column + segment.span]! - offsets[segment.column]! - 4)}px`
@@ -33,16 +34,21 @@ export function calendarTextLayout(calendar: StudyCalendar, width = 1031, today 
       fontWeight: segment.task.bold ? '700' : '400', fontStyle: segment.task.italic ? 'italic' : 'normal',
       whiteSpace: 'pre-wrap', borderStyle: 'none', minHeight: `${segment.task.minimumHeight || 0}px`,
     })
-    measure.append(probe); probes.push(probe)
-    maxLanes = Math.max(maxLanes, segment.lane + 1)
+    measure.append(probe); probes.push({ node: probe, manual: !!segment.task.manual })
+    if (segment.task.manual) manualLanes = Math.max(manualLanes, segment.lane + 1)
+    else maxLanes = Math.max(maxLanes, segment.lane + 1)
   }
   if (probes.length) {
     document.body.append(measure)
-    for (const probe of probes) laneHeight = Math.max(laneHeight, Math.ceil(probe.getBoundingClientRect().height))
+    for (const { node, manual } of probes) {
+      const height = Math.ceil(node.getBoundingClientRect().height)
+      if (manual) manualLaneHeight = Math.max(manualLaneHeight, height)
+      else laneHeight = Math.max(laneHeight, height)
+    }
     measure.remove()
   }
-  const rowHeight = Math.max(156, 36 + laneHeight * maxLanes + 14)
-  return { weeks, weekSegments, rowHeight, laneHeight, maxLanes, widths, offsets }
+  const rowHeight = Math.max(156, 36 + CALENDAR_ENTRY_HEIGHT + manualLaneHeight * manualLanes + laneHeight * maxLanes + 14)
+  return { weeks, weekSegments, rowHeight, laneHeight, maxLanes, manualLaneHeight, manualLanes, widths, offsets }
 }
 
 /** All layout is in world units. Native task objects use exactly the same grid. */
@@ -63,7 +69,7 @@ export function paintCalendar(host: HTMLElement, calendar: StudyCalendar, width 
     heading.append(title)
   })
   host.append(heading)
-  const { weeks, weekSegments, rowHeight, laneHeight, maxLanes } = calendarTextLayout(calendar, width, today)
+  const { weeks, weekSegments, rowHeight, laneHeight, manualLaneHeight, manualLanes } = calendarTextLayout(calendar, width, today)
   host.style.setProperty('--calendar-row-height', `${rowHeight}px`)
   host.style.setProperty('--calendar-lane-height', `${laneHeight}px`)
   let lastMonth = ''
@@ -95,6 +101,12 @@ export function paintCalendar(host: HTMLElement, calendar: StudyCalendar, width 
       if (!inRange) cell.classList.add('outside-range')
       const number = element('span', 'study-calendar-date', String(Number(date.slice(8))))
       cell.append(number)
+      if (inRange) {
+        const entry = element('div', 'study-calendar-entry')
+        entry.dataset.calendarEntry = date
+        entry.style.height = `${CALENDAR_ENTRY_HEIGHT}px`
+        cell.append(entry)
+      }
       if (date < today) {
         const mark = element('span', `study-calendar-completed ${calendar.completionIcon}`, calendar.completionIcon === 'cross' ? '❌' : calendar.completionIcon === 'check' ? '✓' : '●')
         mark.setAttribute('aria-label', 'Completado'); cell.append(mark)
@@ -107,7 +119,8 @@ export function paintCalendar(host: HTMLElement, calendar: StudyCalendar, width 
       const title = element('div', 'study-calendar-task', task.title)
       title.dataset.taskId = task.id; title.title = task.title
       title.style.left = `${offsets[column]}px`; title.style.width = `${offsets[column + span]! - offsets[column]!}px`
-      title.style.top = `${36 + (rowHeight - 36 - laneHeight * maxLanes) / 2 + lane * laneHeight}px`; title.style.height = `${laneHeight}px`
+      title.style.top = `${36 + CALENDAR_ENTRY_HEIGHT + 7 + (task.manual ? lane * manualLaneHeight : manualLanes * manualLaneHeight + lane * laneHeight)}px`
+      title.style.height = `${task.manual ? manualLaneHeight : laneHeight}px`
       title.style.backgroundColor = task.color
       title.style.fontSize = `${task.fontSize || 20}px`; title.style.fontFamily = task.fontFamily || 'Arial'
       grid.append(title)
@@ -202,19 +215,19 @@ export function chooseCalendarDuration(calendar: StudyCalendar, onPick: (duratio
   return cancel
 }
 
-type CalendarBlock = { kind: 'calendar-task'; calendarId: string; taskId: string; calendarWeek: string; offsetX?: number; offsetY?: number }
+type CalendarBlock = { kind: 'calendar-task'; calendarId: string; taskId: string; calendarWeek: string; offsetX?: number; offsetY?: number; manualWidth?: number; manualHeight?: number }
 const blockId = (calendarId: string, taskId: string, week: string) => `calendar-text:${calendarId}:${taskId}:${week}`
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 function taskPlacements(host: TextObject, today = localCalendarDate()) {
   const calendar = host.study!.calendar as StudyCalendar
-  const { weeks, weekSegments, rowHeight, laneHeight, maxLanes, offsets } = calendarTextLayout(calendar, host.width, today)
+  const { weeks, weekSegments, rowHeight, laneHeight, manualLaneHeight, manualLanes, offsets } = calendarTextLayout(calendar, host.width, today)
   const positions = new Map<string, { x: number; y: number; width: number; height: number }>()
   weeks.forEach((week, index) => {
     for (const { task, column, span, lane } of weekSegments[index]!) positions.set(blockId(host.id, task.id, week), {
       x: host.x + 135 + offsets[column]! + 2,
-      y: host.y + 52 + index * rowHeight + 36 + (rowHeight - 36 - maxLanes * laneHeight) / 2 + lane * laneHeight,
-      width: offsets[column + span]! - offsets[column]! - 4, height: laneHeight,
+      y: host.y + 52 + index * rowHeight + 36 + CALENDAR_ENTRY_HEIGHT + 7 + (task.manual ? lane * manualLaneHeight : manualLanes * manualLaneHeight + lane * laneHeight),
+      width: offsets[column + span]! - offsets[column]! - 4, height: task.manual ? manualLaneHeight : laneHeight,
     })
   })
   return positions
@@ -262,7 +275,7 @@ function beginColumnResize(event: PointerEvent, host: HTMLElement, object: TextO
       const link = objectsMap(doc).get(block.dataset.id!)?.get('study') as CalendarBlock | undefined
       block.style.left = `${parseFloat(host.style.left) + (position.x - object.x + (link?.offsetX || 0)) * zoom}px`
       block.style.top = `${parseFloat(host.style.top) + (position.y - object.y + (link?.offsetY || 0)) * zoom}px`
-      block.style.width = `${position.width * zoom}px`; block.style.minHeight = `${position.height * zoom}px`
+      block.style.width = `${(link?.manualWidth ?? position.width) * zoom}px`; block.style.minHeight = `${(link?.manualHeight ?? position.height) * zoom}px`
     }
   }
   const close = (commit: boolean) => {
@@ -333,7 +346,7 @@ export function ensureCalendarTextBlocks(doc: Y.Doc) {
           id: textId, type: 'text', ...position, shape: 'rectangle', borderStyle: 'none', bg: task.color,
           runs: template?.type === 'text' ? template.runs : [{ text: task.title, ...(task.bold ? { bold: true } : {}), ...(task.italic ? { italic: true } : {}) }], fontFamily: task.fontFamily || 'Arial', fontSize: task.fontSize || 20,
           align: 'center', authorId: host.authorId,
-          study: { kind: 'calendar-task', calendarId: id, taskId: task.id, calendarWeek: week },
+          study: { ...(template?.type === 'text' ? template.study : {}), kind: 'calendar-task', calendarId: id, taskId: task.id, calendarWeek: week },
         })
       }
       obsolete.push(...(task.blockIds || []).filter(textId => !ids.includes(textId)))
@@ -355,7 +368,8 @@ export function reflowCalendarTextBlocks(doc: Y.Doc) {
     for (const [id, position] of positions) {
       const block = objects.get(id), link = block?.get('study') as CalendarBlock | undefined
       if (!block || link?.kind !== 'calendar-task') continue
-      const desired = { ...position, x: position.x + (link.offsetX || 0), y: position.y + (link.offsetY || 0) }
+      const desired = { ...position, x: position.x + (link.offsetX || 0), y: position.y + (link.offsetY || 0),
+        width: link.manualWidth ?? position.width, height: link.manualHeight ?? position.height }
       for (const [key, value] of Object.entries(desired)) if (Math.abs(Number(block.get(key)) - value) > .01) block.set(key, value)
     }
   }
@@ -376,6 +390,60 @@ export function calendarTaskContext(doc: Y.Doc, textId: string) {
   if (!block || host?.type !== 'text' || host.study?.kind !== 'calendar') return null
   const calendar = host.study.calendar as StudyCalendar, task = calendar.tasks.find(task => task.id === link!.taskId)
   return task ? { host, calendar, task, map: map!, block, link: link! } : null
+}
+
+export function commitCalendarManualTask(doc: Y.Doc, calendarId: string, date: string, title: string) {
+  const map = objectsMap(doc).get(calendarId), host = map ? readObject(map) : null
+  const calendar = host?.type === 'text' && host.study?.kind === 'calendar' ? host.study.calendar as StudyCalendar : null
+  const name = title.trim()
+  if (!map || !calendar || host?.locked || !name || !validCalendarDate(date) || date < calendar.startDate || date > calendar.endDate) return
+  const id = crypto.randomUUID()
+  doc.transact(() => {
+    map.set('study', { ...host!.study, calendar: { ...calendar, tasks: [...calendar.tasks,
+      { id, insertionId: id, manual: true, title: name, startDate: date, duration: 1, color: nextCalendarInsertionColor(calendar) }] } })
+    ensureCalendarTextBlocks(doc); reflowCalendarTextBlocks(doc)
+  })
+  return id
+}
+
+export function addCalendarEntryHandlers(host: HTMLElement, object: TextObject, canInteract: () => boolean, edit: (date: string) => void) {
+  if (object.locked) return
+  for (const entry of host.querySelectorAll<HTMLElement>('[data-calendar-entry]')) {
+    const date = entry.dataset.calendarEntry!
+    entry.tabIndex = 0; entry.setAttribute('role', 'button'); entry.setAttribute('aria-label', `Agregar tarea el ${date}`)
+    entry.title = 'Doble clic para escribir una tarea'
+    entry.onpointerdown = event => { if (canInteract()) event.stopPropagation() }
+    entry.ondblclick = event => {
+      if (!canInteract()) return
+      event.preventDefault(); event.stopPropagation(); edit(date)
+    }
+    entry.onkeydown = event => {
+      if (!canInteract() || !['Enter', 'F2'].includes(event.key)) return
+      event.preventDefault(); event.stopPropagation(); edit(date)
+    }
+  }
+}
+
+export function showCalendarManualTaskInput(entry: HTMLElement, doc: Y.Doc, calendarId: string, date: string, finish: () => void): () => void {
+  const input = element('input', 'study-calendar-entry-input')
+  input.type = 'text'; input.placeholder = 'Nueva tarea'; input.setAttribute('aria-label', `Nueva tarea el ${date}`)
+  let closed = false
+  const close = (commit: boolean) => {
+    if (closed) return
+    closed = true
+    if (commit) commitCalendarManualTask(doc, calendarId, date, input.value)
+    input.remove(); delete entry.dataset.editing; finish()
+  }
+  entry.dataset.editing = 'true'; entry.replaceChildren(input)
+  input.onpointerdown = event => event.stopPropagation(); input.ondblclick = event => event.stopPropagation()
+  input.onkeydown = event => {
+    event.stopPropagation()
+    if (event.key === 'Enter') { event.preventDefault(); close(true) }
+    if (event.key === 'Escape') { event.preventDefault(); close(false) }
+  }
+  input.onblur = () => close(true)
+  input.focus({ preventScroll: true })
+  return () => close(false)
 }
 
 export function calendarTaskSelection(doc: Y.Doc, calendarId: string, taskId: string): string | undefined {
@@ -511,7 +579,13 @@ export function synchronizeCalendarTextBlocks(doc: Y.Doc, events: Y.YEvent<Y.Map
       if (host?.type !== 'text' || host.study?.kind !== 'calendar') continue
       const original = host.study.calendar as StudyCalendar
       const removed = new Set(original.tasks.filter(task => task.blockIds?.some(textId => deleted.has(textId))).map(task => task.id))
-      const calendar = removeCalendarTasks(original, removed), positions = taskPlacements(host)
+      const calendar = removeCalendarTasks(original, removed)
+      const arrangements = fields.has(id) ? [] : calendar.tasks.flatMap(task => (task.blockIds || []).flatMap(textId => {
+        const changed = fields.get(textId), block = objects.get(textId)
+        if (!block || !changed || changed.has('runs') || !['x', 'y', 'width', 'height'].some(key => changed.has(key))) return []
+        return [{ textId, x: Number(block.get('x')), y: Number(block.get('y')), width: changed.has('width') ? Math.max(32, Number(block.get('width'))) : undefined,
+          height: changed.has('height') ? Math.max(16, Number(block.get('height'))) : undefined }]
+      }))
       for (const task of original.tasks) if (removed.has(task.id)) deleteObjects(doc, task.blockIds || [])
       const groupColors = new Map<string, string>()
       for (const task of calendar.tasks) if (task.insertionId) {
@@ -523,14 +597,6 @@ export function synchronizeCalendarTextBlocks(doc: Y.Doc, events: Y.YEvent<Y.Map
         const edited = task.blockIds?.find(textId => fields.get(textId)?.size)
         const block = edited ? objects.get(edited) : undefined, changed = edited ? fields.get(edited)! : new Set<string>()
         if (!block) return [task]
-        if (changed.has('width') && !changed.has('runs') && !fields.has(id)) {
-          const link = block.get('study') as CalendarBlock
-          const span = calendarSegments(calendar, link.calendarWeek).find(segment => segment.task.id === task.id)?.span
-          if (span) {
-            const width = Math.max(387, 135 + (Math.max(32, Number(block.get('width'))) + 4) / span * 7)
-            if (Math.abs(Number(map.get('width')) - width) > .01) map.set('width', width)
-          }
-        }
         const styleFields = ['runs', 'fontSize', 'fontFamily', 'align', 'bg', 'borderStyle', 'borderColor', 'shape']
         if (styleFields.some(key => changed.has(key))) {
           for (const textId of task.blockIds || []) {
@@ -544,10 +610,6 @@ export function synchronizeCalendarTextBlocks(doc: Y.Doc, events: Y.YEvent<Y.Map
           task = { ...task, title: runs.map(run => run.text).join(''), color: String(block.get('bg') || task.color),
             fontSize: Number(block.get('fontSize')) * Math.max(1, ...runs.map(run => run.fontScale || 1)),
             fontFamily: String(block.get('fontFamily')), bold: runs.some(run => run.bold), italic: runs.some(run => run.italic) }
-        } else if ((changed.has('x') || changed.has('y')) && !changed.has('width') && !changed.has('height') && !fields.has(id)) {
-          // Explicit dragging stays possible; retain its offset when the calendar moves or reflows.
-          const position = positions.get(edited!), link = block.get('study') as CalendarBlock
-          if (position) block.set('study', { ...link, offsetX: Number(block.get('x')) - position.x, offsetY: Number(block.get('y')) - position.y })
         }
         if (changed.has('height') && !changed.has('runs') && !fields.has(id)) task = { ...task, minimumHeight: Number(block.get('height')) }
         return [task]
@@ -561,6 +623,16 @@ export function synchronizeCalendarTextBlocks(doc: Y.Doc, events: Y.YEvent<Y.Map
         return task.color === color ? task : { ...task, color }
       })
       if (!same(tasks, original.tasks)) map.set('study', { ...host.study, calendar: { ...calendar, tasks } })
+      if (arrangements.length) {
+        const updated = readObject(map) as TextObject, positions = taskPlacements(updated)
+        for (const desired of arrangements) {
+          const block = objects.get(desired.textId), base = positions.get(desired.textId)
+          if (!block || !base) continue
+          const link = block.get('study') as CalendarBlock
+          block.set('study', { ...link, offsetX: desired.x - base.x, offsetY: desired.y - base.y,
+            ...(desired.width !== undefined ? { manualWidth: desired.width } : {}), ...(desired.height !== undefined ? { manualHeight: desired.height } : {}) })
+        }
+      }
     }
     ensureCalendarTextBlocks(doc)
     reflowCalendarTextBlocks(doc)

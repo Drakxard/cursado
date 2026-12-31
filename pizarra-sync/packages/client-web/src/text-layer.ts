@@ -1,6 +1,6 @@
 import { BranchLayer, type BranchRect } from './branch-layer';
 import { paintStudy } from "./study-render";
-import { chooseCalendarDuration, commitCalendarDrop, calendarNotice, paintCalendar, addCalendarColumnHandles, synchronizeCalendarTextBlocks, reflowCalendarTextBlocks, calendarTextVisible, calendarTaskContext, calendarTaskSelection, commitCalendarTaskDuration, beginCalendarTaskDurationResize, showCalendarDayColors } from './study-calendar';
+import { chooseCalendarDuration, commitCalendarDrop, calendarNotice, paintCalendar, addCalendarColumnHandles, addCalendarEntryHandlers, showCalendarManualTaskInput, synchronizeCalendarTextBlocks, reflowCalendarTextBlocks, calendarTextVisible, calendarTaskContext, calendarTaskSelection, commitCalendarTaskDuration, beginCalendarTaskDurationResize, showCalendarDayColors } from './study-calendar';
 import { localCalendarDate, retimeCalendarTask } from '../../../../lib/study-calendar';
 import { studyPdfRuns } from './study-pdf-link';
 import { readToolSettings, saveToolSettings } from './tool-settings';
@@ -500,6 +500,7 @@ export class TextLayer {
   private calendarColumnDrag: (() => void) | null = null;
   private calendarTaskDrag: (() => void) | null = null;
   private calendarDayMenu: (() => void) | null = null;
+  private calendarManualEditor: (() => void) | null = null;
   private calendarTimer: number;
   private branchMoveIds = new Set<string>();
   /** Stamps stuck to a host that's being dragged — they glide along live (committed via the schema). */
@@ -2916,7 +2917,7 @@ export class TextLayer {
     if (href) this.linkPress = { pointer: event.pointerId, x: event.clientX, y: event.clientY, href, moved: false };
   };
   private readonly onCalendarDayDblClick = (event: MouseEvent): void => {
-    if (event.button !== 0 || this.opts.canOpenLink?.() === false || (event.target as Element)?.closest('button,input,[contenteditable],.komu-text-resize')) return;
+    if (event.button !== 0 || this.opts.canOpenLink?.() === false || (event.target as Element)?.closest('button,input,[contenteditable],.komu-text-resize,.study-calendar-entry')) return;
     const bounds = this.opts.container.getBoundingClientRect(), cam = this.opts.camera();
     const id = this.hitTest({ x: (event.clientX - bounds.left - cam.x) / cam.scale, y: (event.clientY - bounds.top - cam.y) / cam.scale });
     const object = id ? this.readObj(id) : null, host = id ? this.els.get(id) : null;
@@ -3524,6 +3525,16 @@ export class TextLayer {
   }
 
   private bindCalendarColumns(host: HTMLElement, object: TextObject): void {
+    addCalendarEntryHandlers(host, object, () => this.opts.canOpenLink?.() !== false, date => {
+      this.calendarManualEditor?.(); this.calendarDayMenu?.(); this.commit();
+      const entry = host.querySelector<HTMLElement>(`[data-calendar-entry="${date}"]`);
+      if (!entry || !host.isConnected) return;
+      this.calendarManualEditor = showCalendarManualTaskInput(entry, this.opts.doc, object.id, date, () => {
+        this.calendarManualEditor = null;
+        if (this.destroyed) return;
+        this.paintedText.delete(host); this.render(); this.refreshSelectionChrome();
+      });
+    });
     addCalendarColumnHandles(host, object, this.opts.doc, () => this.opts.canOpenLink?.() !== false,
       cancel => { this.calendarColumnDrag?.(); this.calendarColumnDrag = cancel; },
       () => {
@@ -4047,6 +4058,8 @@ export class TextLayer {
       hd.addEventListener("pointerdown", (e) => this.beginGroupResize(e, h));
       box.appendChild(hd);
     }
+    const duration = document.createElement('div'); duration.className = 'study-calendar-duration-handle';
+    duration.addEventListener('pointerdown', event => this.beginResize(event, 'duration')); box.append(duration);
     this.root.appendChild(box);
     this.groupEl = box;
     return box;
@@ -4392,7 +4405,7 @@ export class TextLayer {
     box.querySelector('.study-calendar-task-duration')?.remove();
     const context = box.style.display !== 'none' && !this.edit ? calendarTaskContext(this.opts.doc, box.dataset.id || '') : null;
     box.classList.toggle('komu-text-resize-calendar-task', !!context);
-    const handle = box.querySelector<HTMLElement>('.h-e');
+    const handle = box.querySelector<HTMLElement>('.study-calendar-duration-handle');
     if (handle) for (const attribute of ['role', 'aria-label', 'aria-valuenow', 'tabindex', 'title']) handle.removeAttribute(attribute);
     if (handle) handle.onkeydown = null;
     if (!context || context.host.locked || context.block.get('locked')) return;
@@ -4519,7 +4532,7 @@ export class TextLayer {
     if (!id) return;
     const m = this.objects.get(id);
     const obj = m ? readObject(m) : null;
-    if (obj?.type === 'text' && obj.study?.kind === 'calendar-task' && handle === 'e') {
+    if (obj?.type === 'text' && obj.study?.kind === 'calendar-task' && handle === 'duration') {
       const context = calendarTaskContext(this.opts.doc, id), host = context ? this.els.get(context.host.id) : null;
       if (!context || !host || context.host.locked || obj.locked || this.opts.canOpenLink?.() === false) return;
       this.calendarTaskDrag?.();
@@ -5671,6 +5684,7 @@ export class TextLayer {
     this.calendarDialog?.();
     this.calendarColumnDrag?.();
     this.calendarTaskDrag?.(); this.calendarDayMenu?.();
+    this.calendarManualEditor?.();
     this.pendingBranchLayouts.clear();
     window.removeEventListener("pointermove", this.onGroupResizeMove);
     window.removeEventListener("pointerup", this.onGroupResizeUp);

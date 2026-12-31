@@ -3,6 +3,8 @@ export type CalendarTask = {
   id: string; title: string; startDate: string; duration: CalendarDuration; color: string
   /** Tasks from one dropped text block share their insertion identity and pastel color. */
   insertionId?: string
+  /** A task entered directly in a day's reserved line, above scheduled groups. */
+  manual?: boolean
   /** Native text objects, one per weekly segment. Absent on older calendars. */
   blockIds?: string[]
   fontSize?: number; fontFamily?: string; bold?: boolean; italic?: boolean; minimumHeight?: number
@@ -97,12 +99,13 @@ export function calendarWeeks(calendar: StudyCalendar, today = localCalendarDate
 }
 export type CalendarSegment = { task: CalendarTask; column: number; span: number; lane: number }
 export function calendarSegments(calendar: StudyCalendar, monday: string): CalendarSegment[] {
-  const segments: CalendarSegment[] = [], occupied: boolean[][] = []
+  const segments: CalendarSegment[] = [], scheduled: boolean[][] = [], manual: boolean[][] = []
   for (const task of calendar.tasks) {
     const start = [task.startDate, monday, calendar.startDate].sort().at(-1)!
     const end = [addCalendarDays(task.startDate, task.duration - 1), addCalendarDays(monday, 6), calendar.endDate].sort()[0]!
     if (start > end) continue
     const column = calendarDayDistance(monday, start), span = calendarDayDistance(start, end) + 1
+    const occupied = task.manual ? manual : scheduled
     let lane = 0
     while (occupied[lane]?.slice(column, column + span).some(Boolean)) lane++
     occupied[lane] ??= Array(7).fill(false)
