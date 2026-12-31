@@ -93,7 +93,7 @@ test('packaged app starts with networking denied, opens Estudio and both board e
   await expect(page.locator('body')).not.toContainText('Application error')
   assert.equal(await page.evaluate(async () => JSON.parse(await (await (await (await navigator.storage.getDirectory()).getFileHandle('offline-proof.json')).getFile()).text()).text), 'Guardado sin internet')
   await page.keyboard.press('ArrowRight')
-  const topic = page.getByRole('button', { name: 'Tema Prueba local. Abrir pizarra. Mantener presionado para borrar' })
+  const topic = page.getByRole('button', { name: 'Tema Prueba local. Abrir pizarra. Mantener presionado para cambiar el nombre', exact: true })
   await topic.click()
   const study = page.frameLocator('iframe[title="Pizarra de Estudio sin internet · Prueba local"]')
   await expect(study.locator('#board')).toBeVisible({ timeout: 25000 })

@@ -2,6 +2,9 @@ using System;
 using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading.Tasks;
 
 internal static class UpdateHarness {
     private static void Assert(bool condition, string message) { if (!condition) throw new Exception(message); }
@@ -61,11 +64,44 @@ internal static class UpdateHarness {
             else { Assert(url.ToString() == next.url, "Only trusted release URL requested"); payloads++; File.WriteAllBytes(destination, nextBytes); }
         };
         string pointerBefore = File.ReadAllText(Path.Combine(root, "active.json"));
+        var discovered = store.Discover(initial, download);
+        Assert(discovered.sha256 == next.sha256 && payloads == 0, "Discovery reports the update without downloading its package");
+        Assert(!store.Complete(next), "Postponing the prompt leaves the candidate uninstalled");
+        Assert(File.ReadAllText(Path.Combine(root, "active.json")) == pointerBefore, "Discovery never activates an update");
+        Assert(Directory.GetFiles(root, "discovery-*").Length == 0, "Discovery cleans its metadata");
+        Reject(() => store.Discover(initial, (uri, file, max) => { File.WriteAllText(file, "partial"); throw new IOException("offline"); }), "offline discovery");
+        Assert(Directory.GetFiles(root, "discovery-*").Length == 0, "Failed discovery cleans partial metadata");
+        var portReservation = new TcpListener(IPAddress.Loopback, 0);
+        portReservation.Start();
+        int port = ((IPEndPoint)portReservation.LocalEndpoint).Port;
+        portReservation.Stop();
+        using (var missingChannel = new HttpListener()) {
+            string address = "http://127.0.0.1:" + port + "/";
+            missingChannel.Prefixes.Add(address);
+            missingChannel.Start();
+            var reply = Task.Run(() => {
+                var context = missingChannel.GetContext();
+                context.Response.StatusCode = 404;
+                context.Response.Close();
+            });
+            try {
+                store.Discover(initial, (uri, file, max) => {
+                    var request = (HttpWebRequest)WebRequest.Create(address);
+                    request.Proxy = null; request.Timeout = 5000;
+                    using (var response = request.GetResponse()) { }
+                });
+                throw new Exception("Missing channel must not be reported as up to date");
+            } catch (IOException error) {
+                Assert(error.Message.Contains("canal de actualizaciones") && error.Message.Contains("404"), "Missing channel explains publication failure");
+            }
+            Assert(reply.Wait(5000), "404 response completed");
+        }
+        Assert(File.ReadAllText(Path.Combine(root, "active.json")) == pointerBefore, "Missing channel preserves the installed version");
         Reject(() => store.Check(initial, (uri, file, max) => { if (uri.ToString() == DesktopUpdates.Feed) File.WriteAllText(file, next.Json()); else { File.WriteAllBytes(file, new byte[] { 1 }); throw new IOException("network disconnected"); } }, path => { }), "interrupted network");
         Assert(File.ReadAllText(Path.Combine(root, "active.json")) == pointerBefore, "Interrupted download never activates");
         Reject(() => store.Check(initial, download, path => { throw new IOException("smoke check failed"); }), "failed smoke check");
         Assert(File.ReadAllText(Path.Combine(root, "active.json")) == pointerBefore, "Failed new application never activates");
-        var ready = store.Check(initial, download, path => { checks++; DesktopUpdates.ValidateFiles(path); });
+        var ready = store.Prepare(initial, discovered, download, path => { checks++; DesktopUpdates.ValidateFiles(path); });
         Assert(ready.sha256 == next.sha256 && checks == 1, "Validated package activates atomically");
         Assert(store.Select(initial).sha256 == next.sha256, "Same old launcher opens the updated package");
         int priorPayloads = payloads;

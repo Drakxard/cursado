@@ -136,7 +136,7 @@ if (linux) {
 } else {
 const references = ['/codepage:65001', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll']
 const updater = path.join(root, 'desktop/Updates.cs')
-run(csc, ['/nologo', '/target:winexe', '/platform:x64', '/optimize+', ...references, `/out:${path.join(portable, 'Cursado.exe')}`, path.join(root, 'desktop/Cursado.cs'), updater])
+run(csc, ['/nologo', '/target:winexe', '/platform:x64', '/optimize+', ...references, `/out:${path.join(portable, 'Cursado.exe')}`, path.join(root, 'desktop/Cursado.cs'), path.join(root, 'desktop/UpdateDialog.cs'), updater])
 
 const zip = path.join(output, 'Cursado-portable.zip')
 // .NET ZipFile includes hidden .next-desktop files, unlike Compress-Archive.

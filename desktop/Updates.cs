@@ -113,8 +113,36 @@ internal sealed class DesktopUpdates {
         }
     }
 
+    // Discovery only fetches metadata, so the user can choose before downloading the package.
+    internal DesktopRelease Discover(DesktopRelease current, Action<Uri, string, long> download) {
+        var ready = Select(current);
+        if (ready.sequence > current.sequence) return ready;
+        Directory.CreateDirectory(Root);
+        string temporary = Path.Combine(Root, "discovery-" + Guid.NewGuid().ToString("N") + ".json");
+        try {
+            download(new Uri(Feed), temporary, 65536);
+            var candidate = DesktopRelease.Parse(File.ReadAllText(temporary));
+            string failed = Path.Combine(Root, "failed-release.txt");
+            if (candidate.sequence <= current.sequence ||
+                (File.Exists(failed) && File.ReadAllText(failed) == candidate.sha256)) return null;
+            return candidate;
+        } catch (WebException error) {
+            var response = error.Response as HttpWebResponse;
+            if (response != null && response.StatusCode == HttpStatusCode.NotFound) {
+                response.Close();
+                throw new IOException("El canal de actualizaciones de Cursado todavía no está disponible en GitHub (404). No se pudo comprobar si hay una versión nueva. Podés seguir usando la versión instalada y reintentar cuando se publique el canal.", error);
+            }
+            throw;
+        } finally { if (File.Exists(temporary)) File.Delete(temporary); }
+    }
+
     // The injectable downloader and smoke check let tests exercise real ZIPs without using the live feed.
     internal DesktopRelease Check(DesktopRelease current, Action<Uri, string, long> download, Action<string> smokeCheck) {
+        var candidate = Discover(current, download);
+        return candidate == null ? null : Prepare(current, candidate, download, smokeCheck);
+    }
+
+    internal DesktopRelease Prepare(DesktopRelease current, DesktopRelease candidate, Action<Uri, string, long> download, Action<string> smokeCheck) {
         Directory.CreateDirectory(Root);
         using (var mutex = new Mutex(false, @"Local\Cursado.Desktop.Update")) {
             bool acquired;
@@ -125,8 +153,6 @@ internal sealed class DesktopUpdates {
                 foreach (string file in Directory.GetFiles(Root, "update-*"))
                     if (Regex.IsMatch(Path.GetFileName(file), @"\Aupdate-[a-f0-9]{32}\.(json|zip)\z")) File.Delete(file);
                 var ready = Select(current);
-                download(new Uri(Feed), temporary + ".json", 65536);
-                var candidate = DesktopRelease.Parse(File.ReadAllText(temporary + ".json"));
                 if (candidate.sequence <= ready.sequence) return ready.sequence > current.sequence ? ready : null;
                 string failed = Path.Combine(Root, "failed-release.txt");
                 if (File.Exists(failed) && File.ReadAllText(failed) == candidate.sha256) return null;

@@ -133,10 +133,16 @@ preparada en esta PC. No hace falta volver a descargarlo por cada actualización
 La versión anterior del EXE, que no tenía actualizador, se reemplaza una sola vez.
 
 Al abrir la aplicación y cada seis horas, Cursado consulta su canal de GitHub.
-Si hay una versión nueva, la descarga y comprueba en segundo plano. El trabajo
-actual continúa en la versión abierta. El icono junto al reloj avisa cuando
-está lista y ofrece **Aplicar actualización y reiniciar**. Guardar los cambios
-y cerrar las ventanas antes de confirmar. También se aplica al elegir
+Si hay una versión nueva, muestra un modal antes de descargar el paquete:
+**Actualizar y reiniciar**, **Descargar en segundo plano** o **Más tarde**.
+La primera opción muestra el avance y reinicia al terminar; guardar los cambios
+antes de elegirla. Se puede pasar a segundo plano desde esa ventana, o cerrarla,
+para continuar trabajando sin reinicio automático. **Más tarde** (o cerrar el
+modal inicial) pospone la descarga. Al terminar una descarga en segundo plano,
+otro modal permite reiniciar o seguir con la versión abierta. El icono junto
+al reloj también ofrece **Aplicar actualización y reiniciar**. Guardar los cambios
+y cerrar las ventanas antes de confirmar. Volver a abrir el EXE mientras Cursado
+ya está funcionando vuelve a comprobar actualizaciones. También se aplica al elegir
 **Salir de Cursado** y volver a abrir el mismo EXE. Cerrar solo la ventana del
 navegador deja el servidor de la versión actual funcionando.
 

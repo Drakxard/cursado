@@ -15,3 +15,14 @@ test('real Windows updater preserves the installed version through failures and 
   assert.equal(run.status, 0, run.stdout + run.stderr)
   assert.equal(run.stdout.match(/^PASS /gm)?.length, 4, run.stdout)
 })
+
+test('Windows update dialog offers immediate restart, background download and postponement', { skip: process.platform !== 'win32', timeout: 30000 }, async () => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), 'cursado-update-dialog-'))
+  const executable = path.join(temporary, 'dialog-test.exe')
+  const csc = path.join(process.env.WINDIR, 'Microsoft.NET/Framework64/v4.0.30319/csc.exe')
+  const compile = spawnSync(csc, ['/nologo', '/target:exe', '/codepage:65001', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', `/out:${executable}`, path.resolve('desktop/UpdateDialog.cs'), path.resolve('tests/helpers/desktop-update-dialog-harness.cs')], { encoding: 'utf8', windowsHide: true })
+  assert.equal(compile.status, 0, compile.stdout + compile.stderr)
+  const run = spawnSync(executable, [], { encoding: 'utf8', windowsHide: true, timeout: 15000 })
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+  assert.match(run.stdout, /PASS update now, background, later and close choices/)
+})

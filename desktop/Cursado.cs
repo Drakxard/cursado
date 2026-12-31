@@ -30,6 +30,9 @@ internal static class Cursado {
                 if (!owner) {
                     if (!WaitUntilReady(null, 30000)) throw new Exception("Cursado ya se está iniciando. Esperá unos segundos y volvé a abrirlo.");
                     OpenApp();
+                    try {
+                        using (var signal = EventWaitHandle.OpenExisting(@"Local\Cursado.Desktop.CheckUpdates")) signal.Set();
+                    } catch (WaitHandleCannotBeOpenedException) { }
                     return;
                 }
                 try { Application.Run(new DesktopContext()); }
@@ -103,6 +106,9 @@ internal static class Cursado {
         private ToolStripMenuItem updateStatus;
         private ToolStripMenuItem applyUpdate;
         private System.Windows.Forms.Timer updateTimer;
+        private System.Windows.Forms.Timer reopenTimer;
+        private EventWaitHandle reopenSignal;
+        private Form updateWindow;
 
         internal DesktopContext() {
             ValidatePackage();
@@ -122,14 +128,17 @@ internal static class Cursado {
             if (!String.IsNullOrEmpty(launcher) && File.Exists(launcher) && !String.IsNullOrEmpty(release)) {
                 currentRelease = DesktopRelease.Parse(release);
                 updateStatus = new ToolStripMenuItem("Buscar actualizaciones", null, async delegate { await CheckUpdates(true); });
-                applyUpdate = new ToolStripMenuItem("Aplicar actualización y reiniciar", null, delegate {
-                    if (MessageBox.Show("Guardá tus cambios y cerrá las ventanas de Cursado. ¿Reiniciar para aplicar la actualización?", "Cursado", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                    Environment.ExitCode = DesktopUpdates.RestartExitCode;
-                    ExitThread();
-                }) { Visible = false };
+                applyUpdate = new ToolStripMenuItem("Aplicar actualización y reiniciar", null, delegate { ShowPendingUpdate(); }) { Visible = false };
                 menu.Items.Add(updateStatus); menu.Items.Add(applyUpdate);
                 var selected = updates.Select(currentRelease);
                 if (selected.sequence > currentRelease.sequence) pendingRelease = selected;
+                reopenSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Cursado.Desktop.CheckUpdates");
+                reopenTimer = new System.Windows.Forms.Timer { Interval = 500 };
+                reopenTimer.Tick += async delegate {
+                    if (!reopenSignal.WaitOne(0)) return;
+                    if (updateWindow != null) { updateWindow.Activate(); return; }
+                    await CheckUpdates(true);
+                };
             }
             menu.Items.Add("Abrir registro", null, delegate { Process.Start("notepad.exe", "\"" + Path.Combine(State, "desktop.log") + "\""); });
             menu.Items.Add("Salir de Cursado", null, delegate {
@@ -146,7 +155,9 @@ internal static class Cursado {
                     startup.Hide();
                     tray.ShowBalloonTip(5000, "Cursado", "La aplicación funciona desde esta PC. Para volver a abrirla o salir, usá este icono.", ToolTipIcon.Info);
                     if (currentRelease != null) {
+                        reopenTimer.Start();
                         if (pendingRelease != null) ShowPendingUpdate();
+                        if (exiting) return;
                         updateTimer = new System.Windows.Forms.Timer { Interval = 6 * 60 * 60 * 1000 };
                         updateTimer.Tick += async delegate { await CheckUpdates(false); };
                         updateTimer.Start();
@@ -199,26 +210,64 @@ internal static class Cursado {
 
         private void ShowPendingUpdate() {
             applyUpdate.Visible = true;
-            tray.ShowBalloonTip(8000, "Cursado actualizado", "Hay una versión lista. Podés aplicarla desde este icono o al salir y volver a abrir el mismo Cursado.exe.", ToolTipIcon.Info);
+            if (MessageBox.Show("La nueva versión de Cursado está lista. Guardá tus cambios y cerrá las ventanas de Cursado.\n\n¿Aplicar la actualización y reiniciar ahora?", "Actualización lista", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes) RestartAfterUpdate();
+        }
+
+        private void RestartAfterUpdate() {
+            Environment.ExitCode = DesktopUpdates.RestartExitCode;
+            ExitThread();
         }
 
         private async Task CheckUpdates(bool manual) {
             if (checkingUpdate || exiting || currentRelease == null) return;
             checkingUpdate = true;
-            updateStatus.Enabled = false; updateStatus.Text = "Buscando y preparando actualizaciones…";
+            updateStatus.Enabled = false; updateStatus.Text = "Buscando actualizaciones…";
+            Form progress = null;
             try {
-                var ready = await Task.Run(() => updates.Check(currentRelease, DesktopUpdates.Download, DesktopUpdates.SmokeCheck));
+                if (pendingRelease != null) { if (manual) ShowPendingUpdate(); return; }
+                var candidate = await Task.Run(() => updates.Discover(currentRelease, DesktopUpdates.Download));
                 if (exiting) return;
+                if (candidate == null) {
+                    if (manual) MessageBox.Show("Tenés la última versión disponible.", "Cursado", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                DialogResult choice;
+                using (var dialog = new DesktopUpdateDialog(candidate.version)) {
+                    updateWindow = dialog;
+                    try { choice = dialog.ShowDialog(); }
+                    finally { updateWindow = null; }
+                }
+                if (choice == DialogResult.Cancel || exiting) return;
+                bool restartWhenReady = choice == DialogResult.Yes;
+                updateStatus.Text = "Descargando y preparando actualización…";
+                if (restartWhenReady) {
+                    progress = new Form { Text = "Actualizando Cursado", ClientSize = new Size(430, 155), StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
+                    progress.Controls.Add(new Label { Text = "Descargando y comprobando la nueva versión…\nCursado se reiniciará cuando esté lista.", Location = new Point(20, 20), Size = new Size(390, 45) });
+                    progress.Controls.Add(new ProgressBar { Style = ProgressBarStyle.Marquee, Location = new Point(20, 75), Size = new Size(390, 18) });
+                    var background = new Button { Text = "Continuar en segundo plano", AutoSize = true, Location = new Point(20, 110) };
+                    background.Click += delegate { progress.Close(); };
+                    progress.Controls.Add(background);
+                    progress.FormClosing += delegate { restartWhenReady = false; updateWindow = null; };
+                    updateWindow = progress;
+                    progress.Show();
+                }
+                var ready = await Task.Run(() => updates.Prepare(currentRelease, candidate, DesktopUpdates.Download, DesktopUpdates.SmokeCheck));
+                if (exiting) return;
+                bool restart = restartWhenReady;
+                if (progress != null) progress.Close();
                 if (ready != null) {
-                    bool changed = pendingRelease == null || pendingRelease.sha256 != ready.sha256;
                     pendingRelease = ready;
-                    if (changed || manual) ShowPendingUpdate();
-                } else if (manual) MessageBox.Show("Tenés la última versión disponible.", "Cursado", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    if (restart) RestartAfterUpdate();
+                    else ShowPendingUpdate();
+                } else MessageBox.Show("Otra instancia está preparando la actualización. Volvé a buscar actualizaciones en unos momentos.", "Cursado", MessageBoxButtons.OK, MessageBoxIcon.Information);
             } catch (Exception error) {
                 if (exiting) return;
                 lock (this) { if (log != null) log.WriteLine("Actualizaciones: " + error.Message); }
-                if (manual) MessageBox.Show("No se pudo comprobar o descargar la actualización. Podés seguir usando Cursado y reintentar cuando tengas conexión.\n\n" + error.Message, "Cursado", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (progress != null) progress.Close();
+                if (manual || progress != null || updateStatus.Text.StartsWith("Descargando")) MessageBox.Show("No se pudo comprobar o descargar la actualización. Podés seguir usando Cursado y reintentar cuando tengas conexión.\n\n" + error.Message, "Cursado", MessageBoxButtons.OK, MessageBoxIcon.Information);
             } finally {
+                if (progress != null) progress.Dispose();
+                updateWindow = null;
                 checkingUpdate = false;
                 if (!exiting) { updateStatus.Enabled = true; updateStatus.Text = "Buscar actualizaciones"; }
             }
@@ -239,6 +288,9 @@ internal static class Cursado {
             if (exiting) return;
             exiting = true;
             if (updateTimer != null) { updateTimer.Stop(); updateTimer.Dispose(); }
+            if (reopenTimer != null) { reopenTimer.Stop(); reopenTimer.Dispose(); }
+            if (reopenSignal != null) reopenSignal.Dispose();
+            if (updateWindow != null) updateWindow.Close();
             Application.ApplicationExit -= OnApplicationExit;
             StopServer();
             tray.Visible = false; tray.Dispose();
