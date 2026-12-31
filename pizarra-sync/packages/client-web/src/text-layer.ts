@@ -3109,7 +3109,11 @@ export class TextLayer {
     if (this.edit) this.bar.positionOver(this.edit.el.getBoundingClientRect());
     else if (this.barSelId) {
       const el = this.els.get(this.barSelId);
-      if (el) this.bar.positionOver(el.getBoundingClientRect());
+      if (el) {
+        const context = calendarTaskContext(this.opts.doc, this.barSelId);
+        const calendar = context ? this.els.get(context.host.id) : null;
+        this.bar.positionOver(el.getBoundingClientRect(), calendar ? [...calendar.querySelectorAll<HTMLElement>('[data-calendar-entry]')].map(entry => entry.getBoundingClientRect()) : []);
+      }
     }
   }
   private reflectBar(): void {
@@ -4058,8 +4062,6 @@ export class TextLayer {
       hd.addEventListener("pointerdown", (e) => this.beginGroupResize(e, h));
       box.appendChild(hd);
     }
-    const duration = document.createElement('div'); duration.className = 'study-calendar-duration-handle';
-    duration.addEventListener('pointerdown', event => this.beginResize(event, 'duration')); box.append(duration);
     this.root.appendChild(box);
     this.groupEl = box;
     return box;
@@ -4301,6 +4303,8 @@ export class TextLayer {
       hd.addEventListener("pointerdown", (e) => this.beginResize(e, h));
       box.appendChild(hd);
     }
+    const duration = document.createElement('div'); duration.className = 'study-calendar-duration-handle';
+    duration.addEventListener('pointerdown', event => this.beginResize(event, 'duration')); box.append(duration);
     this.root.appendChild(box);
     this.resizeEl = box;
     return box;

@@ -908,7 +908,7 @@ export class TextBar {
     this.root.style.display = "none";
   }
   /** Place the bar above the editor (flipping below if it'd run off the top of the viewport). */
-  positionOver(rect: DOMRect): void {
+  positionOver(rect: DOMRect, avoid: DOMRect[] = []): void {
     // Controls are screen UI: zoom changes the object, never the click targets.
     this.root.style.transform = "none";
     this.root.style.width = "max-content";
@@ -922,7 +922,17 @@ export class TextBar {
     if (top + barH > window.innerHeight - 8) top = 8;
     // centre the bar over the box, clamped to the viewport
     const centred = rect.left + rect.width / 2 - barW / 2;
-    const left = Math.max(8, Math.min(centred, window.innerWidth - barW - 8));
+    let left = Math.max(8, Math.min(centred, window.innerWidth - barW - 8));
+    const overlaps = (x: number, y: number) => avoid.some(area => x < area.right && x + barW > area.left && y < area.bottom && y + barH > area.top);
+    if (avoid.length && overlaps(left, top)) {
+      const candidates = [
+        { left, top: rect.bottom + 48 },
+        { left: rect.left - barW - gap, top: rect.top },
+        { left: rect.right + gap, top: rect.top },
+      ];
+      const free = candidates.find(place => place.left >= 8 && place.left + barW <= window.innerWidth - 8 && place.top >= 8 && place.top + barH <= window.innerHeight - 8 && !overlaps(place.left, place.top));
+      if (free) { left = free.left; top = free.top; }
+    }
     this.root.style.top = `${top}px`;
     this.root.style.left = `${left}px`;
   }

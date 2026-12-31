@@ -2,6 +2,18 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { addCalendarDays, calendarWeeks, calendarSegments, calendarColumns, CALENDAR_INSERTION_COLORS, nextCalendarInsertionColor, distributeCalendarText, removeCalendarTasks, retimeCalendarTask, newStudyCalendar, validCalendarDate, type StudyCalendar } from '../lib/study-calendar.ts'
 
+test('manual entries stack separately from scheduled tasks on the same date', () => {
+  const calendar: StudyCalendar = { ...newStudyCalendar('2027-01-04'), endDate: '2027-01-10', tasks: [
+    {id:'scheduled',title:'Tema',startDate:'2027-01-04',duration:2,color:'#fff'},
+    {id:'exam',title:'Final',startDate:'2027-01-04',duration:1,color:'#fff',manual:true},
+    {id:'delivery',title:'Entrega',startDate:'2027-01-04',duration:1,color:'#fff',manual:true},
+    {id:'other-day',title:'Consulta',startDate:'2027-01-05',duration:1,color:'#fff',manual:true},
+  ] }
+  assert.deepEqual(calendarSegments(calendar, '2027-01-04').map(({task,lane}) => [task.id,lane]), [
+    ['scheduled',0],['exam',0],['delivery',1],['other-day',0],
+  ])
+})
+
 test('deleting tasks translates only the remaining tasks of the same insertion group', () => {
   const calendar: StudyCalendar = { ...newStudyCalendar('2026-12-30'), endDate: '2027-01-20', tasks: [
     {id:'a',title:'A',startDate:'2026-12-30',duration:2,color:'#fff',insertionId:'one'},

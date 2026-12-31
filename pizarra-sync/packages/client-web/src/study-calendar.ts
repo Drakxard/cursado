@@ -47,8 +47,13 @@ export function calendarTextLayout(calendar: StudyCalendar, width = 1031, today 
     }
     measure.remove()
   }
-  const rowHeight = Math.max(156, 36 + CALENDAR_ENTRY_HEIGHT + manualLaneHeight * manualLanes + laneHeight * maxLanes + 14)
-  return { weeks, weekSegments, rowHeight, laneHeight, maxLanes, manualLaneHeight, manualLanes, widths, offsets }
+  const weekManualLanes = weekSegments.map(segments => Math.max(0, ...segments.filter(segment => segment.task.manual).map(segment => segment.lane + 1)))
+  const weekHeights = weekManualLanes.map(lanes => Math.max(156, 36 + CALENDAR_ENTRY_HEIGHT + manualLaneHeight * lanes + laneHeight * maxLanes + 14))
+  const weekOffsets: number[] = []
+  let totalHeight = 0
+  for (const height of weekHeights) { weekOffsets.push(totalHeight); totalHeight += height }
+  const rowHeight = Math.max(156, ...weekHeights)
+  return { weeks, weekSegments, rowHeight, weekHeights, weekOffsets, weekManualLanes, laneHeight, maxLanes, manualLaneHeight, manualLanes, widths, offsets }
 }
 
 /** All layout is in world units. Native task objects use exactly the same grid. */
@@ -69,12 +74,13 @@ export function paintCalendar(host: HTMLElement, calendar: StudyCalendar, width 
     heading.append(title)
   })
   host.append(heading)
-  const { weeks, weekSegments, rowHeight, laneHeight, manualLaneHeight, manualLanes } = calendarTextLayout(calendar, width, today)
+  const { weeks, weekSegments, rowHeight, weekHeights, weekManualLanes, laneHeight, manualLaneHeight } = calendarTextLayout(calendar, width, today)
   host.style.setProperty('--calendar-row-height', `${rowHeight}px`)
   host.style.setProperty('--calendar-lane-height', `${laneHeight}px`)
   let lastMonth = ''
   weeks.forEach((monday, index) => {
-    const week = element('div', 'study-calendar-week'); week.style.height = `${rowHeight}px`
+    const manualLanes = weekManualLanes[index]!
+    const week = element('div', 'study-calendar-week'); week.style.height = `${weekHeights[index]}px`
     const label = element('div', 'study-calendar-month')
     const days = Array.from({ length: 7 }, (_, i) => addCalendarDays(monday, i))
     const validDays = days.filter(date => date >= calendar.startDate && date <= calendar.endDate)
@@ -221,12 +227,12 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 function taskPlacements(host: TextObject, today = localCalendarDate()) {
   const calendar = host.study!.calendar as StudyCalendar
-  const { weeks, weekSegments, rowHeight, laneHeight, manualLaneHeight, manualLanes, offsets } = calendarTextLayout(calendar, host.width, today)
+  const { weeks, weekSegments, weekOffsets, weekManualLanes, laneHeight, manualLaneHeight, offsets } = calendarTextLayout(calendar, host.width, today)
   const positions = new Map<string, { x: number; y: number; width: number; height: number }>()
   weeks.forEach((week, index) => {
     for (const { task, column, span, lane } of weekSegments[index]!) positions.set(blockId(host.id, task.id, week), {
       x: host.x + 135 + offsets[column]! + 2,
-      y: host.y + 52 + index * rowHeight + 36 + CALENDAR_ENTRY_HEIGHT + 7 + (task.manual ? lane * manualLaneHeight : manualLanes * manualLaneHeight + lane * laneHeight),
+      y: host.y + 52 + weekOffsets[index]! + 36 + CALENDAR_ENTRY_HEIGHT + 7 + (task.manual ? lane * manualLaneHeight : weekManualLanes[index]! * manualLaneHeight + lane * laneHeight),
       width: offsets[column + span]! - offsets[column]! - 4, height: task.manual ? manualLaneHeight : laneHeight,
     })
   })
@@ -394,12 +400,13 @@ export function calendarTaskContext(doc: Y.Doc, textId: string) {
 
 export function commitCalendarManualTask(doc: Y.Doc, calendarId: string, date: string, title: string) {
   const map = objectsMap(doc).get(calendarId), host = map ? readObject(map) : null
-  const calendar = host?.type === 'text' && host.study?.kind === 'calendar' ? host.study.calendar as StudyCalendar : null
   const name = title.trim()
-  if (!map || !calendar || host?.locked || !name || !validCalendarDate(date) || date < calendar.startDate || date > calendar.endDate) return
+  if (!map || host?.type !== 'text' || host.study?.kind !== 'calendar' || host.locked || !name || !validCalendarDate(date)) return
+  const calendar = host.study.calendar as StudyCalendar
+  if (date < calendar.startDate || date > calendar.endDate) return
   const id = crypto.randomUUID()
   doc.transact(() => {
-    map.set('study', { ...host!.study, calendar: { ...calendar, tasks: [...calendar.tasks,
+    map.set('study', { ...host.study, calendar: { ...calendar, tasks: [...calendar.tasks,
       { id, insertionId: id, manual: true, title: name, startDate: date, duration: 1, color: nextCalendarInsertionColor(calendar) }] } })
     ensureCalendarTextBlocks(doc); reflowCalendarTextBlocks(doc)
   })
@@ -580,11 +587,15 @@ export function synchronizeCalendarTextBlocks(doc: Y.Doc, events: Y.YEvent<Y.Map
       const original = host.study.calendar as StudyCalendar
       const removed = new Set(original.tasks.filter(task => task.blockIds?.some(textId => deleted.has(textId))).map(task => task.id))
       const calendar = removeCalendarTasks(original, removed)
+      const previousPositions = fields.has(id) ? new Map() : taskPlacements(host)
       const arrangements = fields.has(id) ? [] : calendar.tasks.flatMap(task => (task.blockIds || []).flatMap(textId => {
         const changed = fields.get(textId), block = objects.get(textId)
         if (!block || !changed || changed.has('runs') || !['x', 'y', 'width', 'height'].some(key => changed.has(key))) return []
-        return [{ textId, x: Number(block.get('x')), y: Number(block.get('y')), width: changed.has('width') ? Math.max(32, Number(block.get('width'))) : undefined,
-          height: changed.has('height') ? Math.max(16, Number(block.get('height'))) : undefined }]
+        const link = block.get('study') as CalendarBlock, base = previousPositions.get(textId)
+        const resizedWidth = changed.has('width') && Math.abs(Number(block.get('width')) - (link.manualWidth ?? base?.width ?? 0)) > .01
+        const resizedHeight = changed.has('height') && Math.abs(Number(block.get('height')) - (link.manualHeight ?? base?.height ?? 0)) > .01
+        return [{ textId, x: Number(block.get('x')), y: Number(block.get('y')), width: resizedWidth ? Math.max(32, Number(block.get('width'))) : undefined,
+          height: resizedHeight ? Math.max(16, Number(block.get('height'))) : undefined }]
       }))
       for (const task of original.tasks) if (removed.has(task.id)) deleteObjects(doc, task.blockIds || [])
       const groupColors = new Map<string, string>()
@@ -611,7 +622,8 @@ export function synchronizeCalendarTextBlocks(doc: Y.Doc, events: Y.YEvent<Y.Map
             fontSize: Number(block.get('fontSize')) * Math.max(1, ...runs.map(run => run.fontScale || 1)),
             fontFamily: String(block.get('fontFamily')), bold: runs.some(run => run.bold), italic: runs.some(run => run.italic) }
         }
-        if (changed.has('height') && !changed.has('runs') && !fields.has(id)) task = { ...task, minimumHeight: Number(block.get('height')) }
+        const resized = arrangements.find(item => item.textId === edited)
+        if (resized?.height !== undefined) task = { ...task, minimumHeight: resized.height }
         return [task]
       }).map(task => {
         const color = task.insertionId ? groupColors.get(task.insertionId) : undefined
