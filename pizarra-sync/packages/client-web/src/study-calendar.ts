@@ -97,6 +97,8 @@ export function paintCalendar(host: HTMLElement, calendar: StudyCalendar, width 
       const cell = element('div', 'study-calendar-day'); cell.style.backgroundColor = calendar.weekdayColors[i]!
       cell.dataset.weekday = String(i)
       cell.dataset.calendarDate = date
+      const pdf = calendar.dayPdfs?.[date]
+      if (pdf) { cell.title = `Abrir ${pdf.fileName}`; cell.dataset.calendarPdf = 'true' }
       const inRange = date >= calendar.startDate && date <= calendar.endDate
       cell.dataset.inRange = String(inRange); cell.setAttribute('aria-label', date)
       if (edit) {
@@ -107,6 +109,7 @@ export function paintCalendar(host: HTMLElement, calendar: StudyCalendar, width 
       if (!inRange) cell.classList.add('outside-range')
       const number = element('span', 'study-calendar-date', String(Number(date.slice(8))))
       cell.append(number)
+      if (pdf) number.append(element('span', 'study-calendar-pdf-label', `PDF: ${pdf.fileName}`))
       if (inRange) {
         const entry = element('div', 'study-calendar-entry')
         entry.dataset.calendarEntry = date
@@ -468,6 +471,8 @@ export function reflowCalendarTextBlocks(doc: Y.Doc) {
     for (const [id, position] of positions) {
       const block = objects.get(id), link = block?.get('study') as CalendarBlock | undefined
       if (!block || link?.kind !== 'calendar-task') continue
+      const reference = (host.study.calendar as StudyCalendar).tasks.find(task => task.id === link.taskId)?.pdfReference
+      if (!same((link as CalendarBlock & { reference?: unknown }).reference, reference)) block.set('study', { ...link, reference })
       const desired = { ...position, x: position.x + (link.offsetX || 0), y: position.y + (link.offsetY || 0),
         width: link.manualWidth ?? position.width, height: link.manualHeight ?? position.height }
       for (const [key, value] of Object.entries(desired)) if (Math.abs(Number(block.get(key)) - value) > .01) block.set(key, value)

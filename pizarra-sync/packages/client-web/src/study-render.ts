@@ -33,6 +33,8 @@ export function paintStudy(el: HTMLElement, obj: TextObject): boolean {
   el.dataset.study = study.kind
   if (study.kind === 'calendar-task') {
     el.dataset.calendarTask = study.taskId
+    el.dataset.calendarPdf = String(!!study.reference)
+    el.title = study.reference ? `Abrir ${study.reference.fileName} con un clic` : ''
     return false // the regular board text renderer and editor own this object
   }
   if (study.kind === 'calendar' && study.calendar) {

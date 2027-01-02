@@ -4,6 +4,9 @@
 .study-calendar-heading .selected{box-shadow:inset 4px 4px #a24dff,inset -4px 0 #a24dff;position:relative;z-index:2}
 .study-calendar-day.preview-selected::after{content:"";position:absolute;inset:0;border:4px solid #a24dff;border-top:0;z-index:5;pointer-events:none;box-sizing:border-box;border-radius:0 0 5px 5px}
 .study-calendar-week{position:relative}
+.study-calendar-pdf-label{max-width:85%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-left:4px;color:#1d4ed8}
+.study-calendar-day[data-calendar-pdf=true]{cursor:pointer}
+.komu-text[data-study=calendar-task][data-calendar-pdf=true]{cursor:pointer;box-shadow:inset 0 -3px #2563eb}
 .study-calendar-month{position:absolute;left:0;top:7px;width:125px;text-align:left;font:20px/1.5 Arial,sans-serif;white-space:pre-line}
 .study-calendar-grid{position:relative;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));height:100%}
 .study-calendar-day{position:relative;min-width:0;box-sizing:border-box}

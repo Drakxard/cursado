@@ -1,3 +1,5 @@
+import type { BoardPdfReference } from './board-library-contract'
+
 export type CalendarDuration = number
 export type CalendarTask = {
   id: string; title: string; startDate: string; duration: CalendarDuration; color: string
@@ -9,6 +11,7 @@ export type CalendarTask = {
   blockIds?: string[]
   fontSize?: number; fontFamily?: string; bold?: boolean; italic?: boolean; minimumHeight?: number
   appearance?: Partial<Record<'shape' | 'shapeSvg' | 'shapeViewBox' | 'borderStyle' | 'borderColor', string | null>>
+  pdfReference?: BoardPdfReference
 }
 export type StudyCalendar = {
   startDate: string
@@ -18,6 +21,7 @@ export type StudyCalendar = {
   weekdayWidths?: number[]
   completionIcon: 'cross' | 'check' | 'dot'
   tasks: CalendarTask[]
+  dayPdfs?: Record<string, BoardPdfReference>
 }
 
 export const CALENDAR_COLORS = ['#61d36b', '#dfccfc', '#f9bfeb', '#ffe1c5', '#fac6c2', '#b3b3b3', '#747474']

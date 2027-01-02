@@ -12,6 +12,7 @@ import { importantTaskSnapshot } from '../../../../lib/important-task-link'
 import { studyPdfRuns } from './study-pdf-link'
 import { installTheoryBridge } from './study-theory-bridge'
 import { validPdfAnchor } from '../../../../lib/study-questions'
+import { attachCalendarPdf, calendarPdfTargetAt, installCalendarPdfClicks } from './study-calendar-pdf'
 import { showCalendarCreator, ensureCalendarTextBlocks, reflowCalendarTextBlocks } from './study-calendar'
 // Keep insertion available in an open board after a deployment replaces hashed lazy chunks.
 // PDF.js itself remains lazy inside openPdf; diagrams do not need to fetch another module.
@@ -487,6 +488,10 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
         positionPinned:position?.pdfId===id,readingPosition:position?.pdfId===id ? position.hash : undefined } : {}) })
   }
   onDocument('study-open-pdf', ((event: CustomEvent) => openPdf(event.detail.id)) as EventListener)
+  const calendarTarget = (event: MouseEvent) => calendarPdfTargetAt(doc, canvas.studyHitAt(event.clientX, event.clientY), event.clientX, event.clientY)
+  cleanups.push(installCalendarPdfClicks(doc, (x, y) => canvas.studyHitAt(x, y), reference => {
+    canvas.finishStudyEdits(); send('open', { study: { kind: 'pdf', reference } })
+  }))
   type CardPress = { id: string; pointer: number; x: number; y: number; held: boolean; diagram: boolean; name: boolean; timer?: ReturnType<typeof setTimeout> }
   let press: CardPress | undefined
   let lastTap: { id: string; at: number } | undefined
@@ -598,7 +603,7 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
       }
       return
     }
-    if (openContextPdf()) { event.preventDefault(); event.stopImmediatePropagation() }
+    event.preventDefault(); event.stopImmediatePropagation(); send('toggle-last-pdf')
   }, true)
   const board = document.getElementById('board')!
   onBoard('dragover', event => {
@@ -611,7 +616,12 @@ export function installStudyBridge(doc: Y.Doc, provider: YProvider, canvas: Boar
     if (!pdf && !link && !important && !shortcut && !transfer.files.length) return
     event.preventDefault(); event.stopImmediatePropagation()
     const rect = board.getBoundingClientRect(), view = canvas.worldViewport(), x = view.x + (event.clientX - rect.left) / rect.width * view.width, y = view.y + (event.clientY - rect.top) / rect.height * view.height
-    if (pdf) { send('publish-pdf',{reference:pdf}); doc.transact(() => insert(studyCard(crypto.randomUUID(), pdf.fileName, { kind: 'pdf', reference: pdf }, x, y))) }
+    if (pdf) {
+      const target = calendarTarget(event)
+      if (target) {
+        if (attachCalendarPdf(doc, target, pdf)) send('publish-pdf', { reference: pdf })
+      } else { send('publish-pdf',{reference:pdf}); doc.transact(() => insert(studyCard(crypto.randomUUID(), pdf.fileName, { kind: 'pdf', reference: pdf }, x, y))) }
+    }
     if (link) doc.transact(() => insert(studyCard(crypto.randomUUID(), link.name, { kind: 'board', reference: link }, x, y)))
     if (shortcut) doc.transact(() => insert(studyCard(crypto.randomUUID(), shortcut.name, { kind: 'shortcut', reference: shortcut }, x, y)))
     if (important) doc.transact(() => insert(studyCard(crypto.randomUUID(), important.taskSnapshot?.text || 'Importante', { kind: 'important', ...important }, x, y)))

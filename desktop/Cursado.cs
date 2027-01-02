@@ -257,7 +257,7 @@ internal static class Cursado {
                         buildWindow.UpdateStatus(buildStatus.Message, waitingForBuild);
                         if (manual) buildWindow.Activate();
                     } else if (manual && buildStatus.Pending) ShowBuildWindow();
-                    else if (manual) MessageBox.Show(buildStatus.Message, "Cursado", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    else if (manual && buildStatus.Phase != DesktopBuildPhase.Current) MessageBox.Show(buildStatus.Message, "Cursado", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     else if (!wasWaiting && buildStatus.Pending) tray.ShowBalloonTip(5000, "Nueva versión en preparación", buildStatus.Message, ToolTipIcon.Info);
                     else if (wasWaiting && buildStatus.Phase == DesktopBuildPhase.Failed) tray.ShowBalloonTip(5000, "No se pudo preparar la actualización", buildStatus.Message, ToolTipIcon.Info);
                     return;

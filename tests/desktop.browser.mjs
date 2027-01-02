@@ -121,6 +121,8 @@ test('packaged app starts with networking denied, opens Estudio and both board e
   await expect(page.locator('#app')).not.toBeEmpty({ timeout: 20000 })
   await page.evaluate(() => document.fonts.load('20px Caveat'))
   assert.equal(await page.evaluate(() => document.fonts.check('20px Caveat')), true)
+  // Returning Home explicitly bypasses the saved study session redirect.
+  await page.evaluate(() => sessionStorage.setItem('study-show-home-once', '1'))
   await page.goto(origin)
   await page.evaluate(() => { localStorage.setItem('pizarra-modo-local-preferido', '1') })
   await page.getByRole('link', { name: 'Abrir Pizarra', exact: true }).click()

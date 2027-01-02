@@ -101,6 +101,7 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
   const diagramImport = useRef<{ id: string; resolve: () => void; reject: (error: Error) => void } | null>(null)
   const [readerLoading, setReaderLoading] = useState(false)
   const loadedReader = useRef<string | null>(null)
+  const lastPdf = useRef<{ reference: BoardPdfReference; context: ReaderContext } | null>(null)
   const readerContext = useRef<ReaderContext>({}), readerRequest = useRef('')
   const files = useRef<HTMLInputElement>(null), saveQueue = useRef<Promise<unknown>>(Promise.resolve()), positions = useRef(new Map<string, string>())
   const saveError = useRef<unknown>(null)
@@ -166,6 +167,7 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
     focusBoard()
   }
   const openReader = (value: BoardPdfReference, context: ReaderContext = {}) => {
+    lastPdf.current = { reference: value, context }
     if (!live.current.reader || pdfKey(live.current.reader) !== pdfKey(value)) loadedReader.current = null
     readerContext.current = { nodeId: context.nodeId, pdfId: context.pdfId, readingPosition: context.readingPosition, positionPinned: !!context.positionPinned, canPin: !!context.canPin }; readerRequest.current = crypto.randomUUID()
     setReaderLoading(loadedReader.current !== pdfKey(value) || !!context.readingPosition)
@@ -177,6 +179,7 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
   const togglePdf = (context?: ReaderContext & { reference?: unknown }) => {
     if (live.current.readerVisible) closeReader()
     else if (context) { const reference = boardPdfReference(context.reference); if (reference) openReader(reference, context) }
+    else if (lastPdf.current) openReader(lastPdf.current.reference, { ...lastPdf.current.context, readingPosition: positions.current.get(pdfKey(lastPdf.current.reference)) || lastPdf.current.context.readingPosition })
     else send('request-pdf-context')
   }
   const close = async (action: () => void = onClose) => {
@@ -264,6 +267,7 @@ function StudyBoardSession({ boardId, name, rootHandle, pdfReferences, sharedRoo
         }
         if (data.type === 'study-board:pin' && typeof data.id === 'string') send('pin', { id: data.id })
         if (data.type === 'study-board:toggle-pdf') togglePdf(data)
+        if (data.type === 'study-board:toggle-last-pdf') togglePdf()
         if (data.type === 'study-board:pdf-position-updated' && data.nodeId === readerContext.current.nodeId && data.pdfId === readerContext.current.pdfId) {
           readerContext.current = { ...readerContext.current, positionPinned: !!data.positionPinned, readingPosition: data.readingPosition }
           readerFrame.current?.contentWindow?.postMessage({ type: 'board-library:reader-context', session, boardId, ...readerContext.current }, location.origin)
